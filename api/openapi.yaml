@@ -132,8 +132,10 @@ paths:
       operationId: auth_logout_create
       description: 'Ends this sign-in: its session is deleted (the access token stops
         working at once) and the refresh token (from the body, or the cookie) is blacklisted.
-        With `everywhere: true` every device of this account is signed out. Always
-        succeeds: an already-revoked or expired token is the outcome the caller wanted.'
+        With `everywhere: true` every device of this account is signed out. A plain
+        sign-out always succeeds (an already-revoked or expired token is the outcome
+        the caller wanted); `everywhere: true` needs a usable refresh token to know
+        whose account it is and answers 401 `SESSION_EXPIRED` without one.'
       summary: Sign out (this device, or everywhere)
       parameters:
       - in: header
@@ -158,6 +160,12 @@ paths:
                 $ref: '#/components/schemas/LogoutEnvelope'
           description: ''
         '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
           content:
             application/json:
               schema:

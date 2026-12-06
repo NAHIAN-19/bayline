@@ -122,7 +122,9 @@ def tokens_refresh(*, refresh_token: str) -> IssuedTokens:
         )
         if session is None:
             raise TokenError("session ended")
-        old.blacklist()
+        _, spent_by_us = old.blacklist()  # get_or_create on a UNIQUE row: exactly one of two racing callers creates it
+        if not spent_by_us:
+            raise TokenError("already used")
     except (TokenError, ValueError, DjangoValidationError):
         _revoke_if_reused(refresh_token)
         raise Unauthenticated("Session expired. Sign in again.", code="SESSION_EXPIRED") from None
@@ -131,13 +133,19 @@ def tokens_refresh(*, refresh_token: str) -> IssuedTokens:
 
 
 def tokens_revoke(*, refresh_token: str | None, everywhere: bool = False) -> None:
-    """Sign out. Always quiet: an expired or already-revoked token is the outcome the caller wanted."""
+    """Sign out this device. Quiet: an expired or already-revoked token is the outcome the caller wanted. Signing out EVERYWHERE is
+    a security action, so it refuses (rather than reporting success) when there is no usable token to say whose account it is."""
+
+    def nothing_to_do() -> None:
+        if everywhere:
+            raise Unauthenticated("Session expired. Sign in again, then sign out everywhere.", code="SESSION_EXPIRED")
+
     if not refresh_token:
-        return
+        return nothing_to_do()
     try:
         token, sid, _tv = _refresh_claims(refresh_token)
     except (TokenError, ValueError):
-        return
+        return nothing_to_do()
     user_id = token.get(api_settings.USER_ID_CLAIM)
     token.blacklist()
     if everywhere:
@@ -192,17 +200,27 @@ def _validate_new_password(password: str, user: User | None = None) -> None:
 
 
 def ws_ticket_issue(principal: Principal) -> str:
-    return signing.dumps({"u": principal.id, "r": principal.role}, salt=WS_TICKET_SALT)
+    """A 30 s ticket for ONE sign-in: it names the session (`s`) so the stream can be closed when that session ends."""
+    return signing.dumps({"u": principal.id, "r": principal.role, "s": principal.session_id}, salt=WS_TICKET_SALT)
 
 
 def ws_ticket_verify(ticket: str) -> Principal | None:
+    """Signature and age only. Whether the sign-in is still alive is a database question: see `session_alive`."""
     try:
         data = signing.loads(ticket, salt=WS_TICKET_SALT, max_age=WS_TICKET_MAX_AGE)
     except signing.BadSignature:
         return None
-    if data.get("r") not in ROLE_RANK or not isinstance(data.get("u"), int):
+    if data.get("r") not in ROLE_RANK or not isinstance(data.get("u"), int) or not isinstance(data.get("s"), str):
         return None
-    return Principal("user", data["u"], role=data["r"])
+    return Principal("user", data["u"], role=data["r"], session_id=data["s"])
+
+
+def session_alive(principal: Principal) -> bool:
+    """One indexed query: the session still exists and its account is active (every revocation path deletes the session)."""
+    try:
+        return UserSession.objects.filter(pk=principal.session_id, user_id=principal.id, user__is_active=True).exists()
+    except (ValueError, DjangoValidationError):  # a malformed id inside a validly signed ticket
+        return False
 
 
 def device_key_create(*, name: str, scope: str) -> tuple[DeviceKey, str]:

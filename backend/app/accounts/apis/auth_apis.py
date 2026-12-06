@@ -9,7 +9,7 @@ from app.shared.docs import errors, ok
 from app.shared.exceptions import Unauthenticated
 from app.shared.permissions import principal_of
 from app.shared.serializers import StrictInputSerializer
-from app.shared.throttles import LoginThrottle
+from app.shared.throttles import LoginAccountThrottle, LoginThrottle
 
 TAG = "Auth"
 BODY_DELIVERY_HEADER = OpenApiParameter(
@@ -73,7 +73,7 @@ def _finish(api, request, issued, message):
 
 class LoginApi(PublicApi):
     throttle_scope = "login"
-    throttle_classes = [LoginThrottle]
+    throttle_classes = [LoginThrottle, LoginAccountThrottle]
 
     class InputSerializer(StrictInputSerializer):
         email = serializers.EmailField(max_length=254)
@@ -150,10 +150,11 @@ class LogoutApi(PublicApi):
         summary="Sign out (this device, or everywhere)",
         description="Ends this sign-in: its session is deleted (the access token stops working at once) and the refresh token "
         "(from the body, or the cookie) is blacklisted. With `everywhere: true` every device of this account is signed out. "
-        "Always succeeds: an already-revoked or expired token is the outcome the caller wanted.",
+        "A plain sign-out always succeeds (an already-revoked or expired token is the outcome the caller wanted); `everywhere: true` "
+        "needs a usable refresh token to know whose account it is and answers 401 `SESSION_EXPIRED` without one.",
         parameters=[CSRF_HEADER],
         request=InputSerializer,
-        responses={200: ok(None, "LogoutEnvelope"), **errors(400, 429)},
+        responses={200: ok(None, "LogoutEnvelope"), **errors(400, 401, 429)},
     )
     def post(self, request):
         data = self.InputSerializer(data=request.data or {})

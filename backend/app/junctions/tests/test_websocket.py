@@ -7,8 +7,8 @@ import json
 import pytest
 from asgiref.sync import sync_to_async
 
-from app.accounts.models import User
-from app.accounts.services import ws_ticket_issue
+from app.accounts.models import User, UserSession
+from app.accounts.services import user_sign_out_everywhere, ws_ticket_issue
 from app.junctions import realtime, services
 from app.junctions.domain.types import CommandType
 from app.junctions.tests.factories import make_junction
@@ -33,7 +33,8 @@ def run(coro):
 
 def principal(role="VIEWER", email=None):
     user = User.objects.create_user(email=email or f"{role.lower()}-ws@example.com", password="x" * 12, role=role)
-    return Principal("user", user.pk, role=role)
+    session = UserSession.objects.create(user=user)  # a ticket is only ever issued to a live sign-in
+    return Principal("user", user.pk, role=role, session_id=str(session.pk))
 
 
 def communicator(junction_id, ticket, origin=ORIGIN):
@@ -230,3 +231,42 @@ def test_a_heartbeat_lets_the_client_notice_a_dead_stream(settings):
 
     beat = run(go())
     assert beat["type"] == "heartbeat" and beat["server_time"]
+
+
+def test_a_ticket_from_a_session_that_has_since_ended_is_refused():
+    """The ticket is valid for 30 s; signing out in that window must not still open a stream."""
+    junction = make_junction("A")
+    who = principal()
+    ticket = ws_ticket_issue(who)
+    user_sign_out_everywhere(user_id=who.id)
+    assert run(close_code(communicator(junction.pk, ticket))) == 4401
+
+
+def _closes_after(settings, end_session):
+    """Open a stream, end the sign-in, and return the close code the client sees (or None if it stays open)."""
+    settings.WS_HEARTBEAT_SECONDS = 0.05
+    junction = make_junction("A")
+    who = principal()
+    ticket = ws_ticket_issue(who)
+
+    async def go():
+        comm = communicator(junction.pk, ticket)
+        connected, _ = await comm.connect()
+        assert connected
+        await comm.receive_from(timeout=15)  # the snapshot
+        await sync_to_async(end_session, thread_sensitive=True)(who)
+        for _ in range(40):
+            out = await comm.receive_output(timeout=2)
+            if out["type"] == "websocket.close":
+                return out["code"]
+        return None
+
+    return run(go())
+
+
+def test_an_open_stream_is_closed_when_the_user_signs_out_everywhere(settings):
+    assert _closes_after(settings, lambda who: user_sign_out_everywhere(user_id=who.id)) == 4401
+
+
+def test_an_open_stream_is_closed_when_the_account_is_deactivated(settings):
+    assert _closes_after(settings, lambda who: User.objects.filter(pk=who.id).update(is_active=False)) == 4401

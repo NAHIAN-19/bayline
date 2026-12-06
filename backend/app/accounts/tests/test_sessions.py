@@ -172,3 +172,58 @@ def test_password_change_is_for_users_not_devices(client, device_headers):
         **device_headers("TELEMETRY"),
     )
     assert r.status_code in (401, 403)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_one_refresh_token_cannot_be_spent_twice_at_the_same_moment(make_user, monkeypatch):
+    """Both callers pass the 'is it already used?' check before either spends the token; exactly one may win."""
+    import threading
+
+    from django.db import connections
+
+    from app.accounts import services
+    from app.shared.exceptions import Unauthenticated
+
+    issued = _issue(make_user("VIEWER"))
+    barrier = threading.Barrier(2, timeout=10)
+    real = services._refresh_claims
+
+    def after_both_have_checked(refresh_token):
+        claims = real(refresh_token)
+        barrier.wait()
+        return claims
+
+    monkeypatch.setattr(services, "_refresh_claims", after_both_have_checked)
+    outcomes: list = []
+
+    def call():
+        try:
+            outcomes.append(services.tokens_refresh(refresh_token=issued.refresh))
+        except Unauthenticated as exc:
+            outcomes.append(exc)
+        finally:
+            connections.close_all()
+
+    threads = [threading.Thread(target=call) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+    won = [o for o in outcomes if isinstance(o, services.IssuedTokens)]
+    lost = [o for o in outcomes if isinstance(o, Unauthenticated)]
+    assert (len(won), len(lost)) == (1, 1), outcomes
+    assert UserSession.objects.count() == 1, (
+        "losing a race is not theft: the sign-in itself must survive (grace window)"
+    )
+
+
+def test_sign_out_everywhere_without_a_usable_refresh_token_says_so_instead_of_pretending(client, signed_in):
+    """A security action must not report success when nothing happened (the cookie may have expired while the access token lives)."""
+    for body in ({"everywhere": True}, {"refresh": "garbage", "everywhere": True}):
+        r = client.post("/api/auth/logout", body, format="json")
+        assert r.status_code == 401, body
+    assert me(client, signed_in) == 200 and UserSession.objects.count() == 1, "nothing was signed out"
+
+
+def test_a_plain_logout_without_a_token_stays_quiet(client):
+    assert client.post("/api/auth/logout", {}, format="json").status_code == 200

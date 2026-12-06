@@ -5,7 +5,7 @@ import pytest
 from django.conf import settings
 from django.core import signing
 
-from app.accounts.models import DeviceKey, DeviceScope, User
+from app.accounts.models import DeviceKey, DeviceScope, User, UserSession
 from app.accounts.services import _issue, device_key_create, ws_ticket_issue, ws_ticket_verify
 from app.shared.permissions import Principal
 
@@ -227,7 +227,8 @@ def test_ws_ticket_round_trips_and_expires(client, make_user, monkeypatch):
     r = client.post("/api/auth/ws-ticket", {}, format="json", HTTP_AUTHORIZATION=f"Bearer {_issue(user).access}")
     assert r.status_code == 200 and r.json()["data"]["expires_in"] == 30
     ticket = r.json()["data"]["ticket"]
-    assert ws_ticket_verify(ticket) == Principal("user", user.pk, role="VIEWER")
+    session = UserSession.objects.get(user=user)  # the ticket names the sign-in it was issued to
+    assert ws_ticket_verify(ticket) == Principal("user", user.pk, role="VIEWER", session_id=str(session.pk))
     real = time.time()
     monkeypatch.setattr(signing.time, "time", lambda: real + 31)
     assert ws_ticket_verify(ticket) is None
@@ -238,7 +239,8 @@ def test_ws_ticket_rejects_tampering_and_other_salts():
     ticket = ws_ticket_issue(Principal("user", 1, role="VIEWER"))
     assert ws_ticket_verify(ticket[:-2] + "xx") is None
     assert ws_ticket_verify(signing.dumps({"u": 1, "r": "ADMIN"}, salt="some-other-use")) is None
-    assert ws_ticket_verify(signing.dumps({"u": 1, "r": "GOD"}, salt="ws-ticket")) is None
+    assert ws_ticket_verify(signing.dumps({"u": 1, "r": "GOD", "s": "x"}, salt="ws-ticket")) is None
+    assert ws_ticket_verify(signing.dumps({"u": 1, "r": "VIEWER"}, salt="ws-ticket")) is None  # no session named
 
 
 # ------------------------------------------------------------------------------------------- devices

@@ -32,6 +32,7 @@ class JunctionConsumer(AsyncWebsocketConsumer):
     async def connect(self):
         self.junction_id = self.scope["url_route"]["kwargs"]["junction_id"]
         self.user_id: int | None = None
+        self.principal = None
         self.joined = False
         self.beat: asyncio.Task | None = None
         try:
@@ -54,9 +55,10 @@ class JunctionConsumer(AsyncWebsocketConsumer):
         query = parse_qs(self.scope.get("query_string", b"").decode("latin-1"))
         ticket = (query.get("ticket") or [""])[0]
         principal = accounts.ws_ticket_verify(ticket) if ticket and len(ticket) < 512 else None
-        if principal is None:
+        if principal is None or not await database_sync_to_async(accounts.session_alive)(principal):
             await self._refuse(CLOSE_UNAUTHENTICATED)
             return False
+        self.principal = principal
         if not await database_sync_to_async(selectors.junction_exists)(self.junction_id):
             await self._refuse(CLOSE_NOT_FOUND)
             return False
@@ -74,6 +76,10 @@ class JunctionConsumer(AsyncWebsocketConsumer):
     async def _heartbeat(self) -> None:
         while True:
             await asyncio.sleep(settings.WS_HEARTBEAT_SECONDS)
+            # Revocation reaches an open stream within one beat: signed out, signed out everywhere, or account deactivated.
+            if not await database_sync_to_async(accounts.session_alive)(self.principal):
+                await self.close(code=CLOSE_UNAUTHENTICATED)
+                return
             await self.send(encode({"type": "heartbeat", "server_time": timezone.now()}))
 
     async def junction_message(self, event) -> None:

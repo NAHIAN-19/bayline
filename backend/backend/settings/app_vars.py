@@ -19,6 +19,7 @@ SCORING_HYSTERESIS = 1.25
 # WEB_CONCURRENCY workers each worker enforces 1/N of these numbers (the total stays about the same).
 THROTTLE_BUCKETS = {
     "login": (5, 5),
+    "login_account": (15, 15),
     "refresh": (30, 10),
     "auth": (60, 20),
     "read": (300, 60),
