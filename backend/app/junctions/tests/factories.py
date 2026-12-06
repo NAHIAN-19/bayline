@@ -13,7 +13,7 @@ DEFAULT_GROUPS = [{"name": "NS", "directions": ["N", "S"]}, {"name": "EW", "dire
 
 def make_junction(code="A", groups=None, **overrides) -> Junction:
     junction = Junction.objects.create(
-        code=code, name=f"Junction {code}", phase_groups=groups or DEFAULT_GROUPS, **overrides
+        **{"code": code, "name": f"Junction {code}", "phase_groups": groups or DEFAULT_GROUPS, **overrides}
     )
     state = initial_state(config_from_junction(junction), timezone.now())
     JunctionState.objects.create(junction=junction, **state_to_fields(state))

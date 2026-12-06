@@ -8,6 +8,7 @@ from app.junctions.domain.types import AuditEvent, Mode
 from app.shared.apis import BaseApi
 from app.shared.docs import errors, ok
 from app.shared.exceptions import ValidationFailed
+from app.shared.listing import parse_query, sort_choices
 from app.shared.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from app.shared.permissions import principal_of
 from app.shared.serializers import AwareDateTimeField, StrictInputSerializer, StrictIntegerField
@@ -89,15 +90,30 @@ class JunctionsApi(BaseApi):
             help_text="AUTO: the simulated controller acknowledges by itself.",
         )
 
+    class ListQueryInput(StrictInputSerializer):
+        search = serializers.CharField(required=False, max_length=80)
+        mode = serializers.ChoiceField(choices=[m.value for m in Mode], required=False)
+        controller_status = serializers.ChoiceField(choices=["ONLINE", "OFFLINE", "UNKNOWN"], required=False)
+        sort = serializers.ChoiceField(choices=sort_choices(*selectors.JUNCTION_SORTS), required=False)
+        limit = serializers.IntegerField(min_value=1, max_value=100, required=False, default=100)
+
     @extend_schema(
         tags=["Junctions"],
         operation_id="junctions_list",
         summary="List junctions",
-        description="Up to 100 junctions with their mode and controller status. VIEWER or above.",
-        responses={200: ok(JunctionListItem, "JunctionListEnvelope", many=True), **errors(401, 403, 429)},
+        description="Up to 100 junctions with their mode and controller status. VIEWER or above. Search by code or name, filter by "
+        "mode or controller status, sort by code, name, mode or last change (prefix `-` for descending; default `code`).",
+        parameters=[
+            OpenApiParameter("search", str, description="Case-insensitive substring of the code or name."),
+            OpenApiParameter("mode", str, enum=[m.value for m in Mode]),
+            OpenApiParameter("controller_status", str, enum=["ONLINE", "OFFLINE", "UNKNOWN"]),
+            OpenApiParameter("sort", str, enum=sort_choices(*selectors.JUNCTION_SORTS)),
+            OpenApiParameter("limit", int, description="1-100, default 100."),
+        ],
+        responses={200: ok(JunctionListItem, "JunctionListEnvelope", many=True), **errors(400, 401, 403, 429)},
     )
     def get(self, request):
-        return self.respond(selectors.junction_list())
+        return self.respond(selectors.junction_list(**parse_query(self.ListQueryInput, request)))
 
     @extend_schema(
         tags=["Junctions"],
@@ -249,6 +265,9 @@ class HistoryQuery(StrictInputSerializer):
     )
     direction = serializers.CharField(required=False, max_length=8, trim_whitespace=False)
     mode = serializers.ChoiceField(choices=[m.value for m in Mode], required=False)
+    actor_type = serializers.ChoiceField(choices=["SYSTEM", "OPERATOR", "DEVICE"], required=False)
+    search = serializers.CharField(required=False, max_length=80)
+    sort = serializers.ChoiceField(choices=["newest", "oldest"], required=False, default="newest")
     since = AwareDateTimeField(required=False)
     until = AwareDateTimeField(required=False)
     cursor = serializers.IntegerField(required=False, min_value=1, max_value=2**62)
@@ -287,6 +306,19 @@ class JunctionHistoryApi(BaseApi):
             ),
             OpenApiParameter("direction", str, description="e.g. N."),
             OpenApiParameter("mode", str, enum=[m.value for m in Mode], description="The mode AFTER the event."),
+            OpenApiParameter("actor_type", str, enum=["SYSTEM", "OPERATOR", "DEVICE"], description="Who caused it."),
+            OpenApiParameter(
+                "search",
+                str,
+                description="Case-insensitive substring over event type, direction, actor and the event details (e.g. a "
+                "`vehicle_id` such as `TRUCK-7`). The only filter without an index: on a very large log combine it with `from`.",
+            ),
+            OpenApiParameter(
+                "sort",
+                str,
+                enum=["newest", "oldest"],
+                description="Log order. Default `newest`. Cursors work in both orders.",
+            ),
             OpenApiParameter("from", str, description="ISO-8601 with offset. Inclusive."),
             OpenApiParameter("to", str, description="ISO-8601 with offset. Inclusive."),
             OpenApiParameter("cursor", int, description="`next_cursor` from the previous page."),
@@ -307,6 +339,9 @@ class JunctionHistoryApi(BaseApi):
             event_types=q.get("event_type"),
             direction=q.get("direction"),
             mode=q.get("mode"),
+            actor_type=q.get("actor_type"),
+            search=q.get("search"),
+            oldest_first=q["sort"] == "oldest",
             since=q.get("since"),
             until=q.get("until"),
             cursor=q.get("cursor"),

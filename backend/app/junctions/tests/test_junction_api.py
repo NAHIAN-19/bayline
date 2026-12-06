@@ -191,3 +191,53 @@ def test_history_has_no_write_methods(client, bearer):
     for method in ("post", "put", "patch", "delete"):
         r = getattr(client, method)(f"/api/junctions/{j.pk}/history", **bearer("ADMIN"))
         assert r.status_code == 405
+
+
+# ------------------------------------------------------------------------- list: search, filter, sort
+@pytest.fixture
+def fleet():
+    from app.junctions.tests.factories import make_junction
+
+    make_junction("GATE", name="North Gate")
+    make_junction("DOCK", name="Loading Dock")
+    make_junction("YARD", name="Yard Crossing")
+
+
+def codes(r):
+    return [j["code"] for j in r.json()["data"]]
+
+
+def test_list_defaults_to_code_order(client, bearer, fleet):
+    assert codes(client.get("/api/junctions", **bearer("VIEWER"))) == ["DOCK", "GATE", "YARD"]
+
+
+def test_list_search_matches_code_or_name_ignoring_case(client, bearer, fleet):
+    h = bearer("VIEWER")
+    assert codes(client.get("/api/junctions?search=gate", **h)) == ["GATE"]
+    assert codes(client.get("/api/junctions?search=CROSS", **h)) == ["YARD"]
+    assert codes(client.get("/api/junctions?search=zzz", **h)) == []
+    assert codes(client.get("/api/junctions?search=%25", **h)) == [], "% is a plain character, not a wildcard"
+
+
+def test_list_sort_and_limit(client, bearer, fleet):
+    h = bearer("VIEWER")
+    assert codes(client.get("/api/junctions?sort=-code", **h)) == ["YARD", "GATE", "DOCK"]
+    assert codes(client.get("/api/junctions?sort=name", **h)) == ["DOCK", "GATE", "YARD"]  # Loading, North, Yard
+    assert codes(client.get("/api/junctions?sort=-name&limit=2", **h)) == ["YARD", "GATE"]
+
+
+def test_list_filters_by_mode_and_controller_status(client, bearer, fleet):
+    from app.junctions.models import JunctionState
+
+    JunctionState.objects.filter(junction__code="DOCK").update(controller_status="ONLINE")
+    h = bearer("VIEWER")
+    assert codes(client.get("/api/junctions?controller_status=ONLINE", **h)) == ["DOCK"]
+    assert codes(client.get("/api/junctions?mode=AUTOMATIC", **h)) == ["DOCK", "GATE", "YARD"]
+    assert codes(client.get("/api/junctions?mode=MANUAL", **h)) == []
+
+
+@pytest.mark.parametrize(
+    "query", ["sort=secret", "mode=BOGUS", "controller_status=x", "limit=0", "limit=101", "unknown=1", "sort=-nope"]
+)
+def test_list_rejects_bad_queries(client, bearer, query):
+    assert client.get(f"/api/junctions?{query}", **bearer("VIEWER")).status_code == 400

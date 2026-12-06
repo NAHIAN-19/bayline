@@ -37,12 +37,12 @@ def parse_query(serializer_cls, request) -> dict:
     return query.validated_data
 
 
-def order_by(sort: str | None, allowed: dict[str, str], default: str) -> list[str]:
-    """Translate the public sort name to a column; `id` always breaks ties so pages never overlap or skip."""
+def order_by(sort: str | None, allowed: dict[str, str], default: str, tiebreak: str = "id") -> list[str]:
+    """Translate the public sort name to a column; the unique `tiebreak` column keeps pages from overlapping or skipping."""
     name = sort or default
     desc = name.startswith("-")
     column = allowed[name.lstrip("-")]
-    return [("-" if desc else "") + column, "id" if not desc else "-id"]
+    return [("-" if desc else "") + column, ("-" if desc else "") + tiebreak]
 
 
 def offset_page(queryset, *, limit: int, offset: int) -> dict:

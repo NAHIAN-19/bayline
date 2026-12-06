@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from django.db.models import Count, Min
+from django.db.models import Count, Min, Q, TextField
+from django.db.models.functions import Cast
 
 from app.audit.models import AuditLog
 from app.shared.exceptions import NotFound
+from app.shared.listing import order_by
 from app.shared.pagination import keyset_page
 from app.telemetry.models import VehicleTrack
 
@@ -129,13 +131,19 @@ def junction_snapshot_get(junction_id, now: datetime) -> dict:
     return snapshot_build(s.junction, s, queue_rows(junction_id, presence_cutoff(s.junction, s, now)), now)
 
 
-def junction_list() -> list[dict]:
-    """2 queries max, capped at 100."""
-    rows = (
-        JunctionState.objects.filter(junction__is_active=True)
-        .select_related("junction")
-        .order_by("junction__code")[:100]
-    )
+JUNCTION_SORTS = {"code": "junction__code", "name": "junction__name", "mode": "mode", "updated_at": "updated_at"}
+
+
+def junction_list(*, search=None, mode=None, controller_status=None, sort=None, limit: int = 100) -> list[dict]:
+    """2 queries max, capped at 100. Search matches code or name (case-insensitive substring)."""
+    qs = JunctionState.objects.filter(junction__is_active=True).select_related("junction")
+    if search:
+        qs = qs.filter(Q(junction__code__icontains=search) | Q(junction__name__icontains=search))
+    if mode:
+        qs = qs.filter(mode=mode)
+    if controller_status:
+        qs = qs.filter(controller_status=controller_status)
+    rows = qs.order_by(*order_by(sort, JUNCTION_SORTS, "code", tiebreak="junction_id"))[:limit]
     return [
         {
             "id": s.junction_id,
@@ -171,12 +179,34 @@ AUDIT_FIELDS = (
 
 
 def audit_log_list(
-    junction_id, *, event_types=None, direction=None, mode=None, since=None, until=None, cursor=None, limit=50
+    junction_id,
+    *,
+    event_types=None,
+    direction=None,
+    mode=None,
+    actor_type=None,
+    search=None,
+    since=None,
+    until=None,
+    oldest_first=False,
+    cursor=None,
+    limit=50,
 ) -> dict:
-    """2 queries: junction existence (404) + one keyset page. Filters map to the documented audit indexes."""
+    """2 queries: junction existence (404) + one keyset page. Filters map to the documented audit indexes. `search` is the
+    one filter without an index: it scans this junction's rows (newest first, stopping once the page is full), so pair it with
+    `from` on a very large log. Order is log order (id): a transaction's timestamp is taken at its start, so ids are the truth."""
     if not junction_exists(junction_id):
         raise NotFound("Junction not found.")
-    qs = AuditLog.objects.filter(junction_id=junction_id).order_by("-id")
+    qs = AuditLog.objects.filter(junction_id=junction_id).order_by("id" if oldest_first else "-id")
+    if actor_type:
+        qs = qs.filter(actor_type=actor_type)
+    if search:
+        qs = qs.annotate(payload_text=Cast("payload", TextField())).filter(
+            Q(event_type__icontains=search)
+            | Q(direction__icontains=search)
+            | Q(actor_id__icontains=search)
+            | Q(payload_text__icontains=search)
+        )
     if event_types:
         qs = qs.filter(event_type__in=event_types)
     if direction:
@@ -187,5 +217,5 @@ def audit_log_list(
         qs = qs.filter(occurred_at__gte=since)
     if until:
         qs = qs.filter(occurred_at__lte=until)
-    rows, next_cursor = keyset_page(qs.values(*AUDIT_FIELDS), cursor=cursor, limit=limit)
+    rows, next_cursor = keyset_page(qs.values(*AUDIT_FIELDS), cursor=cursor, limit=limit, descending=not oldest_first)
     return {"items": rows, "next_cursor": next_cursor}

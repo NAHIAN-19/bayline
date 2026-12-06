@@ -743,8 +743,51 @@ paths:
     get:
       operationId: junctions_list
       description: Up to 100 junctions with their mode and controller status. VIEWER
-        or above.
+        or above. Search by code or name, filter by mode or controller status, sort
+        by code, name, mode or last change (prefix `-` for descending; default `code`).
       summary: List junctions
+      parameters:
+      - in: query
+        name: controller_status
+        schema:
+          type: string
+          enum:
+          - OFFLINE
+          - ONLINE
+          - UNKNOWN
+      - in: query
+        name: limit
+        schema:
+          type: integer
+        description: 1-100, default 100.
+      - in: query
+        name: mode
+        schema:
+          type: string
+          enum:
+          - AUTOMATIC
+          - DEGRADED
+          - EMERGENCY
+          - FAIL_SAFE
+          - MANUAL
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Case-insensitive substring of the code or name.
+      - in: query
+        name: sort
+        schema:
+          type: string
+          enum:
+          - -code
+          - -mode
+          - -name
+          - -updated_at
+          - code
+          - mode
+          - name
+          - updated_at
       tags:
       - Junctions
       security:
@@ -756,6 +799,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/JunctionListEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
         '401':
           content:
@@ -1078,6 +1127,15 @@ paths:
       summary: Immutable audit log of one junction
       parameters:
       - in: query
+        name: actor_type
+        schema:
+          type: string
+          enum:
+          - DEVICE
+          - OPERATOR
+          - SYSTEM
+        description: Who caused it.
+      - in: query
         name: cursor
         schema:
           type: integer
@@ -1148,6 +1206,21 @@ paths:
           - FAIL_SAFE
           - MANUAL
         description: The mode AFTER the event.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: 'Case-insensitive substring over event type, direction, actor
+          and the event details (e.g. a `vehicle_id` such as `TRUCK-7`). The only
+          filter without an index: on a very large log combine it with `from`.'
+      - in: query
+        name: sort
+        schema:
+          type: string
+          enum:
+          - newest
+          - oldest
+        description: Log order. Default `newest`. Cursors work in both orders.
       - in: query
         name: to
         schema:
