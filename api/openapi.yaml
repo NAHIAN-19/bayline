@@ -1,0 +1,2054 @@
+openapi: 3.0.3
+info:
+  title: Bayline API
+  version: 1.0.0
+  description: |2
+
+    # Bayline: factory junction interlock API
+
+    Bayline decides which corridor direction gets a GREEN at a factory junction, without ever allowing conflicting greens,
+    and tracks what the (simulated) signal controller **actually** did. Clients send *intents* (telemetry events and operator
+    commands). Only the engine produces signal states. Nothing in this API writes a raw signal.
+
+    ## How a junction works
+    * A junction has **phase groups** (e.g. `NS` = N+S, `EW` = E+W). Directions in one group may be green together; two
+      different groups conflict. Topology is data: any number of groups and directions, nothing is hardcoded.
+    * A switch is always `GREEN -> YELLOW (>= 5 s) -> ALL_RED (>= 2 s) -> GREEN`. Direct GREEN -> GREEN is impossible.
+    * The engine records **desired** signals, sends a command to the controller, and only treats the change as real when the
+      controller **ACKs**. Phase timers start at the ACK. `desired_signals` and `actual_signals` are separate fields.
+    * **Modes**: `AUTOMATIC` (scheduler decides), `MANUAL` (operator asked for a group, expires), `EMERGENCY` (an emergency
+      vehicle is being served), `DEGRADED` (controller fault, self-healing toward ALL_RED), `FAIL_SAFE` (all red, a human must
+      return it to automatic).
+
+    ## Authentication
+    | Caller | How | Used for |
+    |---|---|---|
+    | Person | `Authorization: Bearer <access>` from `POST /api/auth/login` (10 min). Roles: `VIEWER` < `OPERATOR` < `ADMIN` | everything |
+    | Machine | `Authorization: Device bl_<prefix>_<secret>`. Scopes: `TELEMETRY`, `CONTROLLER` | telemetry events / controller acks |
+
+    Browsers get the refresh token as an HttpOnly cookie. Scripts (Postman) send `X-Token-Delivery: body` to receive it in the body.
+
+    ## Response envelope
+    Success: `{"success": true, "message": "...", "data": {...}}`.
+    Error: `{"success": false, "message": "...", "error": {"code": "...", "fields": {...}, "extra": {...}}}`.
+    Switch on `error.code`, never on `message`. Every response carries `X-Request-ID`; quote it when reporting a problem.
+
+    ## Error codes
+    | HTTP | `code` | Meaning |
+    |---|---|---|
+    | 400 | `VALIDATION_ERROR` | malformed, unknown field, out of range, unparsable JSON. See `error.fields` |
+    | 401 | `UNAUTHENTICATED`, `INVALID_CREDENTIALS`, `SESSION_EXPIRED` | missing/expired credentials |
+    | 403 | `FORBIDDEN` | role or device scope too low |
+    | 404 | `NOT_FOUND` | junction or command not found |
+    | 409 | `TRANSITION_IN_PROGRESS` | a manual request conflicts with a clearance already under way |
+    | 409 | `COMMAND_NOT_ALLOWED` | the current mode does not allow this (EMERGENCY, DEGRADED, FAIL_SAFE) |
+    | 409 | `EVENT_ID_CONFLICT` | `event_id` was already used for a different junction |
+    | 429 | `RATE_LIMITED` | throttled; wait `Retry-After` seconds |
+    | 503 | `JUNCTION_BUSY` | the junction lock timed out; nothing changed; retry after `Retry-After` |
+    | 503 | `SERVICE_UNAVAILABLE` | the database is unreachable; nothing changed; retry |
+    | 500 | `INTERNAL_ERROR` | generic; details are in server logs under the request id |
+
+    ## Idempotency and ordering
+    * Telemetry is deduplicated by `event_id` (globally unique). A repeat returns `200` with `duplicate: true`.
+    * `sequence_no` is monotonic **per vehicle**. An event applies only if it is newer than the last one seen for that vehicle;
+      late events are recorded as `IGNORED_STALE`. Queue counts are derived from vehicle presence, so they never go negative.
+    * `POST .../commands` accepts an optional `Idempotency-Key` header. Replaying it returns the stored result.
+    * Controller acks are idempotent per `command_id`.
+
+    ## When sensors or the controller fail
+    | Failure | What the system does |
+    |---|---|
+    | Duplicate / replayed event | ignored (`duplicate: true`), nothing applied twice |
+    | Late / out-of-order event | ignored if older than the vehicle's last sequence; never corrupts queues |
+    | Bad or skewed timestamp | rejected if outside [-24 h, +60 s]; wait time uses server receive time, never the device clock |
+    | `VEHICLE_CLEARED` never arrives (ghost vehicle) | the presence expires after a timeout and is audited; the queue self-corrects |
+    | Detector dead, vehicles never reported | fixed-time fallback: a GREEN with nothing waiting elsewhere rotates to the next group after `recall_seconds`, always through the full clearance |
+    | Emergency sensor stuck on | the emergency ends after `emergency_timeout_seconds`; a stale vehicle does not restart it |
+    | Controller NACK, no ACK in time, or ACK that disagrees with the command | DEGRADED: desired goes to ALL_RED and is re-sent up to twice, then FAIL_SAFE |
+    | Controller reports two conflicting greens | immediate FAIL_SAFE |
+    | Controller offline | FAIL_SAFE (all red) until a human returns it to automatic after an ACK confirms ALL_RED |
+    | Server crash mid-transition | on restart the junction goes DEGRADED(RECOVERY) and re-asserts ALL_RED before resuming; no conflicting green is ever sent |
+    | Database unreachable | `503`, state unchanged; commands leave only after the database commit (outbox) |
+paths:
+  /api/auth/login:
+    post:
+      operationId: auth_login_create
+      description: |-
+        Exchanges email and password for a 10-minute access token. The refresh token is set as an HttpOnly, SameSite=Strict cookie scoped to `/api/auth` (browsers) or returned in the body when `X-Token-Delivery: body` is sent (Postman, scripts).
+
+        Every failure returns the same `INVALID_CREDENTIALS` response, and the work done is the same whether or not the email exists. Limit: 5 attempts per minute per IP and email.
+      summary: Sign in
+      parameters:
+      - in: header
+        name: X-Token-Delivery
+        schema:
+          type: string
+          enum:
+          - body
+        description: 'Browsers omit this: the refresh token then travels only in an
+          HttpOnly cookie and page scripts never see it. Non-browser clients (Postman,
+          scripts) send `body` to receive the refresh token in the JSON response and
+          to send it back in the request body.'
+      tags:
+      - Auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginInputRequest'
+            examples:
+              Request:
+                value:
+                  email: operator@example.com
+                  password: correct horse battery
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/auth/logout:
+    post:
+      operationId: auth_logout_create
+      description: 'Blacklists the refresh token (from the body, or the cookie) and
+        clears the cookie. Always succeeds: an already-revoked or expired token is
+        the outcome the caller wanted.'
+      summary: Sign out (revoke the refresh token)
+      parameters:
+      - in: header
+        name: X-Requested-With
+        schema:
+          type: string
+        description: Required (any value) when the refresh token comes from the cookie.
+          A custom header cannot be sent cross-site without a CORS preflight, which
+          closes the CSRF door on cookie-authenticated calls.
+      tags:
+      - Auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutInputRequest'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogoutEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/auth/me:
+    get:
+      operationId: auth_me_retrieve
+      description: 'Returns the signed-in user. The token itself carries only the
+        user id and role (no email: tokens hold no personal data), so this does one
+        indexed lookup.'
+      summary: Who am I
+      tags:
+      - Auth
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/auth/refresh:
+    post:
+      operationId: auth_refresh_create
+      description: |-
+        Browsers send nothing in the body: the HttpOnly cookie is used (and `X-Requested-With` is required). Scripts send `{"refresh": "..."}` with `X-Token-Delivery: body`.
+
+        Refresh tokens are single-use: the presented token is blacklisted and a new one is issued. Presenting an old one again returns `SESSION_EXPIRED`. The account is re-checked in the database here, so a deactivated user is locked out within the access-token lifetime.
+      summary: Rotate the refresh token and get a new access token
+      parameters:
+      - in: header
+        name: X-Requested-With
+        schema:
+          type: string
+        description: Required (any value) when the refresh token comes from the cookie.
+          A custom header cannot be sent cross-site without a CORS preflight, which
+          closes the CSRF door on cookie-authenticated calls.
+      - in: header
+        name: X-Token-Delivery
+        schema:
+          type: string
+          enum:
+          - body
+        description: 'Browsers omit this: the refresh token then travels only in an
+          HttpOnly cookie and page scripts never see it. Non-browser clients (Postman,
+          scripts) send `body` to receive the refresh token in the JSON response and
+          to send it back in the request body.'
+      tags:
+      - Auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshInputRequest'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/auth/ws-ticket:
+    post:
+      operationId: auth_ws_ticket_create
+      description: Browsers cannot set headers on a WebSocket, so the console fetches
+        a signed 30-second ticket here and connects to `/ws/junctions/{id}/?ticket=...`.
+        The ticket carries the user and role; it is not a login token.
+      summary: One-time ticket to open the live WebSocket
+      tags:
+      - Auth
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WsTicketEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/controller/ack:
+    post:
+      operationId: controller_ack_create
+      description: |-
+        The controller's response is the **actual** state. Sending a command is not executing it: until an ACK arrives `desired_signals` and `actual_signals` differ, and phase timers have not started.
+
+        * `ACK`: confirms. If `reported_signals` differs from what was commanded the junction goes DEGRADED (conflicting greens: FAIL_SAFE).
+        * `NACK`: the controller refused -> DEGRADED (desired goes to the safe ALL_RED, re-sent up to twice, then FAIL_SAFE).
+        * `OFFLINE`: the controller is unreachable -> FAIL_SAFE (all red).
+        * **Delayed ACK**: send an ACK after the command's deadline. It is recorded as `late`; it only counts if it still matches the current desired state.
+        * A repeat for an already-resolved command is a harmless no-op (`outcome: NOOP`).
+
+        `command_id` must belong to `junction_id`, otherwise `404`. Accepts an OPERATOR bearer token or a device key with scope `CONTROLLER`.
+      summary: Simulate the controller's answer to a command
+      tags:
+      - Controller
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControllerAckInputRequest'
+            examples:
+              HealthyACK:
+                value:
+                  junction_id: 0b9f7c1e-0f5a-4c53-8a2e-3a6c1d9f1a10
+                  command_id: 12
+                  result: ACK
+                summary: Healthy ACK
+              DivergentACK:
+                value:
+                  junction_id: 0b9f7c1e-0f5a-4c53-8a2e-3a6c1d9f1a10
+                  command_id: 12
+                  result: ACK
+                  reported_signals:
+                    N: RED
+                    S: RED
+                    E: GREEN
+                    W: GREEN
+                summary: Divergent ACK
+        required: true
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AckEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/health:
+    get:
+      operationId: health_retrieve
+      description: Trivially cheap. Point an uptime pinger or keep-alive cron here.
+        It never touches the database, so it stays green even when the database is
+        down; use `/api/health/ready` to check the database.
+      summary: Liveness (no auth, no database)
+      tags:
+      - Health
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthOutput'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/health/ready:
+    get:
+      operationId: health_ready_retrieve
+      description: 'Runs one `SELECT 1` and reports the background ticker that advances
+        timers. 503 when the database is unreachable. `status: degraded` (still 200)
+        means the ticker is stopped, stalled for over 10 s, or failing: junction reads
+        still advance overdue deadlines, but someone should look.'
+      summary: Readiness (checks the database)
+      tags:
+      - Health
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyOutput'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/junctions:
+    get:
+      operationId: junctions_list
+      description: Up to 100 junctions with their mode and controller status. VIEWER
+        or above.
+      summary: List junctions
+      tags:
+      - Junctions
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JunctionListEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+    post:
+      operationId: junctions_create
+      description: 'ADMIN only. Topology is data: any 2-8 phase groups with 1-8 directions
+        each. Directions must be unique across groups; `yellow_seconds >= 5` and `all_red_seconds
+        >= 2` (the mandatory clearance cannot be configured away, and the database
+        enforces it too). The new junction starts ALL_RED and the scheduler picks
+        the first GREEN once the clearance has elapsed.'
+      summary: Create and configure a junction
+      tags:
+      - Junctions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JunctionsCreateInputRequest'
+            examples:
+              JunctionB:
+                value:
+                  code: B
+                  name: Junction B
+                  phase_groups:
+                  - name: NS
+                    directions:
+                    - N
+                    - S
+                  - name: EW
+                    directions:
+                    - E
+                    - W
+                  timings:
+                    yellow_seconds: 5
+                    all_red_seconds: 2
+                  controller_mode: AUTO
+                summary: Junction B
+        required: true
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JunctionCreatedEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/junctions/{junction_id}:
+    get:
+      operationId: junctions_snapshot
+      description: |-
+        Everything the console draws: configuration, **desired vs actual signals**, mode, controller status, queues, pending command and derived alerts. The same object is pushed over the WebSocket after every change.
+
+        If a deadline is overdue (the background ticker stalled), the server advances it before answering, so a stall self-corrects. `server_time` + `next_wakeup_at` give a countdown immune to client clock skew.
+      summary: Live snapshot of one junction
+      parameters:
+      - in: path
+        name: junction_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - Junctions
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/junctions/{junction_id}/commands:
+    post:
+      operationId: junctions_commands_create
+      description: |-
+        Operators send **intents**, never signal states. The engine decides whether and how to honour them, always through YELLOW -> ALL_RED -> GREEN.
+
+        **Arbitration policy**
+        * Conflicting operator requests are serialized by the junction lock: the first one wins. While a clearance toward another group is under way, a conflicting request gets `409 TRANSITION_IN_PROGRESS`; the same group again is a `NOOP`.
+        * An EMERGENCY arrival beats a manual hold (the override is audited). A manual request during an EMERGENCY, DEGRADED or FAIL_SAFE junction gets `409 COMMAND_NOT_ALLOWED`.
+        * A manual hold expires after `ttl_seconds`; control returns to AUTOMATIC through the normal clearance, never an instant jump.
+        * `RETURN_TO_AUTOMATIC` is immediate and leaves the phase alone. From FAIL_SAFE it is allowed only once the controller is ONLINE and reports ALL_RED.
+
+        Send an `Idempotency-Key` header to make retries safe: replaying it returns the stored result with `replayed: true`. Reusing a key for a different request returns `409 IDEMPOTENCY_KEY_REUSED`.
+      summary: Submit an operator intent
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+        description: 1-64 characters of A-Z a-z 0-9 _ -. Unique per user.
+      - in: path
+        name: junction_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - Commands
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JunctionCommandInputRequest'
+            examples:
+              HoldEast-WestGreenFor60S:
+                value:
+                  type: MANUAL_GREEN_REQUEST
+                  direction: E
+                  ttl_seconds: 60
+                summary: Hold East-West green for 60 s
+              HandControlBack:
+                value:
+                  type: RETURN_TO_AUTOMATIC
+                summary: Hand control back
+        required: true
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandAcceptedEnvelope'
+          description: ''
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandNoopEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/junctions/{junction_id}/history:
+    get:
+      operationId: junctions_history_retrieve
+      description: 'Every decision, command, controller ack, mode change and telemetry
+        event, newest first. Entries can never be changed or deleted (enforced in
+        the model and by a database trigger). Filters combine with AND; `event_type`
+        may be repeated. Keyset pagination: pass `next_cursor` back as `cursor`. Unknown
+        filter values return 400.'
+      summary: Immutable audit log of one junction
+      parameters:
+      - in: query
+        name: cursor
+        schema:
+          type: integer
+        description: '`next_cursor` from the previous page.'
+      - in: query
+        name: direction
+        schema:
+          type: string
+        description: e.g. N.
+      - in: query
+        name: event_type
+        schema:
+          type: array
+          items:
+            type: string
+            enum:
+            - VEHICLE_ARRIVED
+            - VEHICLE_CLEARED
+            - VEHICLE_EVENT_IGNORED
+            - VEHICLE_EXPIRED
+            - PHASE_CHANGED
+            - MODE_CHANGED
+            - COMMAND_ACCEPTED
+            - COMMAND_REJECTED
+            - CONTROLLER_COMMAND_SENT
+            - CONTROLLER_ACK
+            - CONTROLLER_NACK
+            - CONTROLLER_OFFLINE
+            - CONTROLLER_TIMEOUT
+            - LATE_ACK
+            - DESIRED_ACTUAL_DIVERGENCE
+            - EMERGENCY_PREEMPT
+            - EMERGENCY_DURING_FAIL_SAFE
+            - MANUAL_OVERRIDDEN_BY_EMERGENCY
+            - MANUAL_EXPIRED
+            - FAIL_SAFE_ENTERED
+            - RECOVERY_RESUMED
+            - JUNCTION_CREATED
+        description: Repeatable, e.g. `?event_type=PHASE_CHANGED&event_type=MODE_CHANGED`.
+        explode: true
+      - in: query
+        name: from
+        schema:
+          type: string
+        description: ISO-8601 with offset. Inclusive.
+      - in: path
+        name: junction_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: query
+        name: limit
+        schema:
+          type: integer
+        description: 1-200, default 50.
+      - in: query
+        name: mode
+        schema:
+          type: string
+          enum:
+          - AUTOMATIC
+          - DEGRADED
+          - EMERGENCY
+          - FAIL_SAFE
+          - MANUAL
+        description: The mode AFTER the event.
+      - in: query
+        name: to
+        schema:
+          type: string
+        description: ISO-8601 with offset. Inclusive.
+      tags:
+      - Audit
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HistoryEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/telemetry/events:
+    post:
+      operationId: telemetry_events_create
+      description: |-
+        Idempotent and out-of-order safe. `201` the first time an `event_id` is seen (even if the event was ignored as stale or redundant); `200` with `duplicate: true` for a repeat. An EMERGENCY arrival triggers a safe, immediate transition to its direction (YELLOW -> ALL_RED -> GREEN; the clearance is never skipped).
+
+        Runs under the junction's row lock, so events arriving milliseconds apart are applied one after another. If the lock cannot be taken within 2 s the call returns `503 JUNCTION_BUSY` and nothing changes: retry the same `event_id`.
+
+        Accepts an OPERATOR (or ADMIN) bearer token, or a device key with scope `TELEMETRY`.
+      summary: Report a vehicle arrival or clearance
+      tags:
+      - Telemetry
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryEventInputRequest'
+            examples:
+              TruckArrivesFromTheNorth:
+                value:
+                  event_id: 7f1c9a52-3b0e-4c1d-9a55-0f2d6a1e8b11
+                  junction_id: 0b9f7c1e-0f5a-4c53-8a2e-3a6c1d9f1a10
+                  direction: N
+                  vehicle_id: TRUCK-17
+                  vehicle_type: TRUCK
+                  event_type: VEHICLE_ARRIVED
+                  sequence_no: 42
+                  timestamp: '2026-12-07T04:15:30Z'
+                summary: Truck arrives from the north
+        required: true
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryCreatedEnvelope'
+          description: ''
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryDuplicateEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+components:
+  schemas:
+    AckEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/AckResultOut'
+      required:
+      - data
+      - message
+    AckResultOut:
+      type: object
+      properties:
+        command_id:
+          type: integer
+        status:
+          $ref: '#/components/schemas/AckResultOutStatusEnum'
+        outcome:
+          type: string
+          description: CONFIRMED, DIVERGED, NACKED, OFFLINE_REPORTED, LATE_CONFIRMED,
+            LATE_IGNORED or NOOP (duplicate).
+        mode:
+          type: string
+        version:
+          type: integer
+        late:
+          type: boolean
+          description: True when the ACK arrived after the command's deadline.
+      required:
+      - command_id
+      - late
+      - mode
+      - outcome
+      - status
+      - version
+    AckResultOutStatusEnum:
+      enum:
+      - PENDING
+      - ACKED
+      - NACKED
+      - TIMED_OUT
+      - SUPERSEDED
+      type: string
+      description: |-
+        * `PENDING` - PENDING
+        * `ACKED` - ACKED
+        * `NACKED` - NACKED
+        * `TIMED_OUT` - TIMED_OUT
+        * `SUPERSEDED` - SUPERSEDED
+    ActorTypeEnum:
+      enum:
+      - SYSTEM
+      - OPERATOR
+      - DEVICE
+      type: string
+      description: |-
+        * `SYSTEM` - SYSTEM
+        * `OPERATOR` - OPERATOR
+        * `DEVICE` - DEVICE
+    AlertOut:
+      type: object
+      properties:
+        code:
+          allOf:
+          - $ref: '#/components/schemas/CodeEnum'
+          description: |-
+            DESIRED_ACTUAL_MISMATCH: the controller confirmed something other than what was commanded. ACK_OVERDUE: a command is past its deadline.
+
+            * `FAIL_SAFE` - FAIL_SAFE
+            * `DEGRADED` - DEGRADED
+            * `CONTROLLER_OFFLINE` - CONTROLLER_OFFLINE
+            * `ACK_OVERDUE` - ACK_OVERDUE
+            * `DESIRED_ACTUAL_MISMATCH` - DESIRED_ACTUAL_MISMATCH
+        since:
+          type: string
+          format: date-time
+      required:
+      - code
+      - since
+    AuditItemOut:
+      type: object
+      properties:
+        id:
+          type: integer
+        occurred_at:
+          type: string
+          format: date-time
+        event_type:
+          type: string
+        direction:
+          type: string
+          nullable: true
+        mode:
+          type: string
+          nullable: true
+          description: The mode AFTER the event.
+        actor_type:
+          $ref: '#/components/schemas/ActorTypeEnum'
+        actor_id:
+          type: string
+          nullable: true
+        correlation_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The X-Request-ID of the request that caused it.
+        state_version:
+          type: integer
+        payload:
+          type: object
+          additionalProperties: {}
+      required:
+      - actor_id
+      - actor_type
+      - correlation_id
+      - direction
+      - event_type
+      - id
+      - mode
+      - occurred_at
+      - payload
+      - state_version
+    CodeEnum:
+      enum:
+      - FAIL_SAFE
+      - DEGRADED
+      - CONTROLLER_OFFLINE
+      - ACK_OVERDUE
+      - DESIRED_ACTUAL_MISMATCH
+      type: string
+      description: |-
+        * `FAIL_SAFE` - FAIL_SAFE
+        * `DEGRADED` - DEGRADED
+        * `CONTROLLER_OFFLINE` - CONTROLLER_OFFLINE
+        * `ACK_OVERDUE` - ACK_OVERDUE
+        * `DESIRED_ACTUAL_MISMATCH` - DESIRED_ACTUAL_MISMATCH
+    CommandAcceptedEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/CommandResultOut'
+      required:
+      - data
+      - message
+    CommandNoopEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/CommandResultOut'
+      required:
+      - data
+      - message
+    CommandResultOut:
+      type: object
+      properties:
+        command_id:
+          type: integer
+        outcome:
+          $ref: '#/components/schemas/CommandResultOutOutcomeEnum'
+        replayed:
+          type: boolean
+          description: True when an Idempotency-Key replay returned the stored result.
+        state:
+          type: object
+          additionalProperties: {}
+          description: '{version, mode, phase} after the command.'
+      required:
+      - command_id
+      - outcome
+      - replayed
+      - state
+    CommandResultOutOutcomeEnum:
+      enum:
+      - ACCEPTED
+      - NOOP
+      type: string
+      description: |-
+        * `ACCEPTED` - ACCEPTED
+        * `NOOP` - NOOP
+    ConfigOut:
+      type: object
+      properties:
+        phase_groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/PhaseGroupOut'
+        timings:
+          $ref: '#/components/schemas/TimingsOut'
+        controller_mode:
+          allOf:
+          - $ref: '#/components/schemas/ControllerModeEnum'
+          description: |-
+            AUTO: simulated controller acks by itself. MANUAL: acks come from POST /api/controller/ack.
+
+            * `AUTO` - AUTO
+            * `MANUAL` - MANUAL
+      required:
+      - controller_mode
+      - phase_groups
+      - timings
+    ControllerAckInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        junction_id:
+          type: string
+          format: uuid
+        command_id:
+          type: integer
+          maximum: 4611686018427387904
+          minimum: 1
+          format: int64
+        result:
+          $ref: '#/components/schemas/ResultEnum'
+        reported_signals:
+          type: object
+          additionalProperties:
+            enum:
+            - GREEN
+            - YELLOW
+            - RED
+            type: string
+            description: |-
+              * `GREEN` - GREEN
+              * `YELLOW` - YELLOW
+              * `RED` - RED
+          description: What the controller says it is actually showing. Omit to report
+            exactly what was commanded; send a different value to simulate a divergence.
+            Conflicting greens here put the junction straight into FAIL_SAFE.
+      required:
+      - command_id
+      - junction_id
+      - result
+    ControllerModeEnum:
+      enum:
+      - AUTO
+      - MANUAL
+      type: string
+      description: |-
+        * `AUTO` - AUTO
+        * `MANUAL` - MANUAL
+    ControllerStatusEnum:
+      enum:
+      - ONLINE
+      - OFFLINE
+      - UNKNOWN
+      type: string
+      description: |-
+        * `ONLINE` - ONLINE
+        * `OFFLINE` - OFFLINE
+        * `UNKNOWN` - UNKNOWN
+    EmergencyOut:
+      type: object
+      properties:
+        group:
+          type: string
+          nullable: true
+      required:
+      - group
+    ErrorBody:
+      type: object
+      properties:
+        code:
+          type: string
+          description: Stable machine-readable code. Switch on this, never on `message`.
+        fields:
+          type: object
+          additionalProperties: {}
+          description: Field name -> list of problems (validation errors only).
+        extra:
+          type: object
+          additionalProperties: {}
+          description: Extra context, e.g. current mode/phase/version on a 409.
+      required:
+      - code
+    ErrorEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: false
+        message:
+          type: string
+          description: Human-readable, safe to show to an operator.
+        error:
+          $ref: '#/components/schemas/ErrorBody'
+      required:
+      - error
+      - message
+    EventTypeEnum:
+      enum:
+      - VEHICLE_ARRIVED
+      - VEHICLE_CLEARED
+      type: string
+      description: |-
+        * `VEHICLE_ARRIVED` - VEHICLE_ARRIVED
+        * `VEHICLE_CLEARED` - VEHICLE_CLEARED
+    HealthOutput:
+      type: object
+      properties:
+        status:
+          type: string
+          description: Always `ok` while the process is up.
+      required:
+      - status
+    HistoryEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/HistoryOut'
+      required:
+      - data
+      - message
+    HistoryOut:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditItemOut'
+        next_cursor:
+          type: integer
+          nullable: true
+          description: Pass as `cursor` to get the next (older) page. Null at the
+            end.
+      required:
+      - items
+      - next_cursor
+    JunctionCommandInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        type:
+          $ref: '#/components/schemas/TypeEnum'
+        direction:
+          type: string
+          minLength: 1
+          description: Required for MANUAL_GREEN_REQUEST. Must exist in the junction.
+          maxLength: 8
+        ttl_seconds:
+          type: integer
+          maximum: 600
+          minimum: 10
+          description: Manual hold length, 10-600 s (default 60). It expires automatically.
+      required:
+      - type
+    JunctionCreatedEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/SnapshotOut'
+      required:
+      - data
+      - message
+    JunctionListEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/JunctionListItem'
+      required:
+      - data
+      - message
+    JunctionListItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        mode:
+          $ref: '#/components/schemas/ModeEnum'
+        controller_status:
+          $ref: '#/components/schemas/ControllerStatusEnum'
+        updated_at:
+          type: string
+          format: date-time
+      required:
+      - code
+      - controller_status
+      - id
+      - mode
+      - name
+      - updated_at
+    JunctionsCreateInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        code:
+          type: string
+          minLength: 1
+          description: Unique short code, e.g. B. Uppercase letters and digits, 1-8
+            characters.
+          pattern: ^[A-Z0-9]{1,8}$
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        phase_groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/PhaseGroupInputRequest'
+          description: 2-8 groups. Directions in one group may be GREEN together;
+            different groups conflict.
+        timings:
+          $ref: '#/components/schemas/TimingsInputRequest'
+        controller_mode:
+          allOf:
+          - $ref: '#/components/schemas/ControllerModeEnum'
+          description: |-
+            AUTO: the simulated controller acknowledges by itself.
+
+            * `AUTO` - AUTO
+            * `MANUAL` - MANUAL
+      required:
+      - code
+      - name
+      - phase_groups
+    LoginEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/TokenOutput'
+      required:
+      - data
+      - message
+    LoginInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 1
+          maxLength: 254
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          maxLength: 128
+      required:
+      - email
+      - password
+    LogoutEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+      required:
+      - message
+    LogoutInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        refresh:
+          type: string
+          minLength: 1
+          maxLength: 2048
+    ManualOut:
+      type: object
+      properties:
+        group:
+          type: string
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+      required:
+      - expires_at
+      - group
+    MeEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/UserOutput'
+      required:
+      - data
+      - message
+    ModeEnum:
+      enum:
+      - AUTOMATIC
+      - MANUAL
+      - EMERGENCY
+      - DEGRADED
+      - FAIL_SAFE
+      type: string
+      description: |-
+        * `AUTOMATIC` - AUTOMATIC
+        * `MANUAL` - MANUAL
+        * `EMERGENCY` - EMERGENCY
+        * `DEGRADED` - DEGRADED
+        * `FAIL_SAFE` - FAIL_SAFE
+    PendingCommandOut:
+      type: object
+      properties:
+        command_id:
+          type: integer
+        issued_at:
+          type: string
+          format: date-time
+        ack_deadline:
+          type: string
+          format: date-time
+      required:
+      - ack_deadline
+      - command_id
+      - issued_at
+    PhaseEnum:
+      enum:
+      - GREEN
+      - YELLOW
+      - ALL_RED
+      type: string
+      description: |-
+        * `GREEN` - GREEN
+        * `YELLOW` - YELLOW
+        * `ALL_RED` - ALL_RED
+    PhaseGroupInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: e.g. NS. Uppercase letters, digits, underscore; 1-8 characters.
+          maxLength: 8
+        directions:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 8
+          description: Unique across the whole junction.
+          maxItems: 8
+          minItems: 1
+      required:
+      - directions
+      - name
+    PhaseGroupOut:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Group name, e.g. NS.
+        directions:
+          type: array
+          items:
+            type: string
+          description: Directions that may be GREEN together.
+      required:
+      - directions
+      - name
+    QueueOut:
+      type: object
+      properties:
+        count:
+          type: integer
+        weighted:
+          type: integer
+          description: Sum of vehicle priority weights (EMERGENCY 1000, TRUCK 5, FORKLIFT
+            3, EMPLOYEE_VEHICLE 1).
+        oldest_wait_seconds:
+          type: number
+          format: double
+      required:
+      - count
+      - oldest_wait_seconds
+      - weighted
+    ReadyOutput:
+      type: object
+      properties:
+        status:
+          $ref: '#/components/schemas/ReadyOutputStatusEnum'
+        db:
+          type: string
+        ticker:
+          $ref: '#/components/schemas/TickerOut'
+      required:
+      - db
+      - status
+      - ticker
+    ReadyOutputStatusEnum:
+      enum:
+      - ok
+      - degraded
+      type: string
+      description: |-
+        * `ok` - ok
+        * `degraded` - degraded
+    RefreshEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/TokenOutput'
+      required:
+      - data
+      - message
+    RefreshInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        refresh:
+          type: string
+          minLength: 1
+          maxLength: 2048
+    ResultEnum:
+      enum:
+      - ACK
+      - NACK
+      - OFFLINE
+      type: string
+      description: |-
+        * `ACK` - ACK
+        * `NACK` - NACK
+        * `OFFLINE` - OFFLINE
+    RoleEnum:
+      enum:
+      - VIEWER
+      - OPERATOR
+      - ADMIN
+      type: string
+      description: |-
+        * `VIEWER` - VIEWER
+        * `OPERATOR` - OPERATOR
+        * `ADMIN` - ADMIN
+    SnapshotEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/SnapshotOut'
+      required:
+      - data
+      - message
+    SnapshotOut:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        config:
+          $ref: '#/components/schemas/ConfigOut'
+        state:
+          $ref: '#/components/schemas/StateOut'
+        queues:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/QueueOut'
+          description: Per direction.
+        server_time:
+          type: string
+          format: date-time
+          description: Use with next_wakeup_at for a countdown that is immune to client
+            clock skew.
+      required:
+      - code
+      - config
+      - id
+      - name
+      - queues
+      - server_time
+      - state
+    StateOut:
+      type: object
+      properties:
+        version:
+          type: integer
+          description: Increases on every change. Clients ignore a snapshot whose
+            version is not newer than the one they hold.
+        mode:
+          $ref: '#/components/schemas/ModeEnum'
+        phase:
+          allOf:
+          - $ref: '#/components/schemas/PhaseEnum'
+          description: |-
+            The DESIRED phase.
+
+            * `GREEN` - GREEN
+            * `YELLOW` - YELLOW
+            * `ALL_RED` - ALL_RED
+        active_group:
+          type: string
+          nullable: true
+        target_group:
+          type: string
+          nullable: true
+          description: Group that gets GREEN after the current clearance.
+        desired_signals:
+          type: object
+          additionalProperties:
+            enum:
+            - RED
+            - YELLOW
+            - GREEN
+            type: string
+            description: |-
+              * `RED` - RED
+              * `YELLOW` - YELLOW
+              * `GREEN` - GREEN
+          description: What the engine wants. Direction -> RED | YELLOW | GREEN.
+        actual_signals:
+          type: object
+          additionalProperties:
+            enum:
+            - RED
+            - YELLOW
+            - GREEN
+            type: string
+            description: |-
+              * `RED` - RED
+              * `YELLOW` - YELLOW
+              * `GREEN` - GREEN
+          description: What the controller last CONFIRMED. Direction -> RED | YELLOW
+            | GREEN.
+        controller_status:
+          $ref: '#/components/schemas/ControllerStatusEnum'
+        phase_started_at:
+          type: string
+          format: date-time
+          description: When the controller confirmed the current phase (timers start
+            here).
+        next_wakeup_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 'Next deadline: phase end, ack deadline, manual/emergency expiry.
+            Null when nothing is scheduled.'
+        manual:
+          $ref: '#/components/schemas/ManualOut'
+        emergency:
+          $ref: '#/components/schemas/EmergencyOut'
+        pending_command:
+          allOf:
+          - $ref: '#/components/schemas/PendingCommandOut'
+          nullable: true
+        degraded_reason:
+          type: string
+          nullable: true
+        alerts:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlertOut'
+      required:
+      - active_group
+      - actual_signals
+      - alerts
+      - controller_status
+      - degraded_reason
+      - desired_signals
+      - emergency
+      - manual
+      - mode
+      - next_wakeup_at
+      - pending_command
+      - phase
+      - phase_started_at
+      - target_group
+      - version
+    TelemetryCreatedEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/TelemetryEventOutput'
+      required:
+      - data
+      - message
+    TelemetryDuplicateEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/TelemetryEventOutput'
+      required:
+      - data
+      - message
+    TelemetryEventInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        event_id:
+          type: string
+          minLength: 1
+          description: Globally unique. A repeat is a duplicate.
+          maxLength: 64
+        junction_id:
+          type: string
+          format: uuid
+        direction:
+          type: string
+          minLength: 1
+          description: Must exist in the junction's configuration.
+          maxLength: 8
+        vehicle_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        vehicle_type:
+          allOf:
+          - $ref: '#/components/schemas/VehicleTypeEnum'
+          description: |-
+            Priority: EMERGENCY > TRUCK > FORKLIFT > EMPLOYEE_VEHICLE.
+
+            * `EMERGENCY` - EMERGENCY
+            * `TRUCK` - TRUCK
+            * `FORKLIFT` - FORKLIFT
+            * `EMPLOYEE_VEHICLE` - EMPLOYEE_VEHICLE
+        event_type:
+          $ref: '#/components/schemas/EventTypeEnum'
+        sequence_no:
+          type: integer
+          maximum: 9007199254740991
+          minimum: 0
+          format: int64
+          description: Monotonic PER VEHICLE. An event older than the last one seen
+            for that vehicle is ignored.
+        timestamp:
+          type: string
+          format: date-time
+          description: Device clock, ISO-8601 with offset, within [-24 h, +60 s] of
+            server time. Wait time is measured with server receive time, never this
+            value.
+      required:
+      - direction
+      - event_id
+      - event_type
+      - junction_id
+      - sequence_no
+      - timestamp
+      - vehicle_id
+      - vehicle_type
+    TelemetryEventOutput:
+      type: object
+      properties:
+        event_id:
+          type: string
+        outcome:
+          allOf:
+          - $ref: '#/components/schemas/TelemetryEventOutputOutcomeEnum'
+          description: |-
+            APPLIED changed the queue. IGNORED_STALE: older than the vehicle's last sequence. IGNORED_REDUNDANT: arrival while already present / clear while absent. IGNORED_INCONSISTENT: cleared from a different direction than it arrived.
+
+            * `APPLIED` - APPLIED
+            * `IGNORED_STALE` - IGNORED_STALE
+            * `IGNORED_REDUNDANT` - IGNORED_REDUNDANT
+            * `IGNORED_INCONSISTENT` - IGNORED_INCONSISTENT
+        duplicate:
+          type: boolean
+          description: 'True when this event_id was already processed: the stored
+            outcome is returned.'
+        queue_counts:
+          type: object
+          additionalProperties:
+            type: integer
+          description: Vehicles queued per direction (never negative).
+        mode:
+          type: string
+        version:
+          type: integer
+          description: Junction state version after this event.
+      required:
+      - duplicate
+      - event_id
+      - mode
+      - outcome
+      - queue_counts
+      - version
+    TelemetryEventOutputOutcomeEnum:
+      enum:
+      - APPLIED
+      - IGNORED_STALE
+      - IGNORED_REDUNDANT
+      - IGNORED_INCONSISTENT
+      type: string
+      description: |-
+        * `APPLIED` - APPLIED
+        * `IGNORED_STALE` - IGNORED_STALE
+        * `IGNORED_REDUNDANT` - IGNORED_REDUNDANT
+        * `IGNORED_INCONSISTENT` - IGNORED_INCONSISTENT
+    TickerOut:
+      type: object
+      properties:
+        running:
+          type: boolean
+        recovered:
+          type: boolean
+          description: Boot recovery finished.
+        ticks:
+          type: integer
+        last_tick_age_seconds:
+          type: number
+          format: double
+          nullable: true
+        consecutive_errors:
+          type: integer
+        last_error:
+          type: string
+          nullable: true
+          description: Exception class only.
+      required:
+      - consecutive_errors
+      - last_error
+      - last_tick_age_seconds
+      - recovered
+      - running
+      - ticks
+    TimingsInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        yellow_seconds:
+          type: integer
+          maximum: 60
+          minimum: 5
+          description: 'Minimum 5: mandatory clearance.'
+        all_red_seconds:
+          type: integer
+          maximum: 60
+          minimum: 2
+          description: 'Minimum 2: mandatory clearance.'
+        min_green_seconds:
+          type: integer
+          maximum: 600
+          minimum: 1
+        max_green_seconds:
+          type: integer
+          maximum: 3600
+          minimum: 2
+          description: Must be greater than min_green_seconds.
+        ack_timeout_seconds:
+          type: integer
+          maximum: 60
+          minimum: 1
+        recall_seconds:
+          type: integer
+          maximum: 3600
+          minimum: 0
+          description: 0 disables the sensor-failure fallback rotation.
+    TimingsOut:
+      type: object
+      properties:
+        yellow_seconds:
+          type: integer
+          description: Minimum 5 (safety invariant).
+        all_red_seconds:
+          type: integer
+          description: Minimum 2 (safety invariant).
+        min_green_seconds:
+          type: integer
+        max_green_seconds:
+          type: integer
+        ack_timeout_seconds:
+          type: integer
+          description: How long to wait for the controller to confirm a command.
+        recall_seconds:
+          type: integer
+          description: 'Sensor-failure fallback: rotate after this long with nothing
+            detected elsewhere. 0 = off.'
+      required:
+      - ack_timeout_seconds
+      - all_red_seconds
+      - max_green_seconds
+      - min_green_seconds
+      - recall_seconds
+      - yellow_seconds
+    TokenOutput:
+      type: object
+      properties:
+        access:
+          type: string
+          description: 'JWT, 10 minutes. Send as `Authorization: Bearer <access>`.
+            Carries a `role` claim.'
+        expires_in:
+          type: integer
+          description: Access token lifetime in seconds.
+        refresh:
+          type: string
+          description: 'Only present when `X-Token-Delivery: body` was sent.'
+        user:
+          $ref: '#/components/schemas/UserOutput'
+      required:
+      - access
+      - expires_in
+      - user
+    TypeEnum:
+      enum:
+      - MANUAL_GREEN_REQUEST
+      - RETURN_TO_AUTOMATIC
+      type: string
+      description: |-
+        * `MANUAL_GREEN_REQUEST` - MANUAL_GREEN_REQUEST
+        * `RETURN_TO_AUTOMATIC` - RETURN_TO_AUTOMATIC
+    UserOutput:
+      type: object
+      properties:
+        id:
+          type: integer
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/RoleEnum'
+      required:
+      - email
+      - id
+      - role
+    VehicleTypeEnum:
+      enum:
+      - EMERGENCY
+      - TRUCK
+      - FORKLIFT
+      - EMPLOYEE_VEHICLE
+      type: string
+      description: |-
+        * `EMERGENCY` - EMERGENCY
+        * `TRUCK` - TRUCK
+        * `FORKLIFT` - FORKLIFT
+        * `EMPLOYEE_VEHICLE` - EMPLOYEE_VEHICLE
+    WsTicketEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/WsTicketOutput'
+      required:
+      - data
+      - message
+    WsTicketOutput:
+      type: object
+      properties:
+        ticket:
+          type: string
+        expires_in:
+          type: integer
+          description: Seconds the ticket stays valid (30).
+      required:
+      - expires_in
+      - ticket
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 'Access token (10 min) from `POST /api/auth/login`. Roles: VIEWER
+        < OPERATOR < ADMIN.'
+    DeviceKey:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: 'Machine credential. Send `Authorization: Device bl_<prefix>_<secret>`.
+        Created by an administrator (the key is shown once). Scopes: TELEMETRY (events
+        only) and CONTROLLER (acks only).'
+tags:
+- name: Auth
+  description: Sign in, refresh, sign out, WebSocket tickets.
+- name: Junctions
+  description: List, create and read junctions; the live snapshot.
+- name: Commands
+  description: 'Operator intents: manual green request, return to automatic.'
+- name: Telemetry
+  description: Vehicle arrival / clearance events from sensors.
+- name: Controller
+  description: 'Simulated signal controller: ACK, NACK, OFFLINE, delayed ACK.'
+- name: Audit
+  description: Immutable, filterable event history.
+- name: Health
+  description: Liveness and readiness.
