@@ -1,0 +1,10 @@
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501", "B905"]
+
+[lint.per-file-ignores]
+"app/junctions/tests/**" = ["E402", "E701", "E702", "B008"]
+"backend/settings/*" = ["F403", "F405", "E402"]
