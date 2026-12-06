@@ -1,21 +1,14 @@
-# Render Blueprint: one web service (the API, WebSockets and the ticker) and one Postgres database.
+# Render Blueprint: one web service (the API, WebSockets and the ticker). The database is Supabase (no database block here).
 # Dashboard: New > Blueprint > pick this repo. Values marked `sync: false` are asked for once, in the dashboard; nothing secret lives here.
-# Free-plan facts to know (re-check the Render docs before relying on them):
-#   - the web service spins down after 15 minutes without traffic and takes about a minute to wake (docs/10-deployment.md, keep-alive);
-#   - free Postgres expires 30 days after creation and has no backups.
-databases:
-  - name: bayline-db
-    databaseName: bayline
-    plan: free
-    region: singapore
-    ipAllowList: [] # private network only: reachable from the API service, not from the internet
-
+# Then add the custom domain bayline-api.norela.dev to the service (Settings > Custom Domains) and the CNAME at your DNS host.
+# Free-plan fact to know (re-check the Render docs before relying on it): the web service spins down after 15 minutes without
+# traffic and takes about a minute to wake; a keep-alive ping on /api/health avoids it (docs/10-deployment.md).
 services:
   - type: web
     name: bayline-api
     runtime: python
     plan: free
-    region: singapore # keep the same region as the database so the internal connection string works
+    region: singapore # pick the Supabase region closest to this one: every request pays that round trip
     rootDir: backend
     autoDeployTrigger: commit
     buildCommand: pip install -r requirements/prod.txt && python manage.py migrate --noinput
@@ -32,25 +25,23 @@ services:
       - key: JWT_SIGNING_KEY
         generateValue: true # a separate secret from DJANGO_SECRET_KEY (docs/07)
       - key: DATABASE_URL
-        fromDatabase:
-          name: bayline-db
-          property: connectionString
+        sync: false # Supabase > Connect > "Session pooler" (port 5432, user postgres.<project-ref>). NOT the transaction pooler (6543)
       - key: ALLOWED_HOSTS
-        sync: false # this service's hostname, e.g. bayline-api.onrender.com (no scheme)
+        value: bayline-api.norela.dev # Render's own hostname is added automatically (RENDER_EXTERNAL_HOSTNAME)
       - key: CORS_ALLOWED_ORIGINS
-        sync: false # the exact Vercel origin, e.g. https://bayline.vercel.app (also the WebSocket Origin allow-list)
+        value: https://bayline.norela.dev # the exact console origin: also the cookie and WebSocket Origin allow-list
       - key: DEMO_ADMIN_PASSWORD
-        sync: false # seed_demo creates a user only for a password that is set; leave one empty to skip that account
-      - key: DEMO_OPERATOR_PASSWORD
+        sync: false # seed_demo creates a user only for a password that is set; leave all three empty for a real deployment
+      - key: DEMO_OPERATOR_PASSWORD # and create the first administrator with `createsuperuser` (docs/10)
         sync: false
       - key: DEMO_VIEWER_PASSWORD
         sync: false
       - key: WEB_CONCURRENCY
         value: "2" # two workers (about 75-100 MB each of the 512 MB); one is elected ticker leader (ADR-019)
       - key: DB_POOL_MAX
-        value: "5" # per worker, so 2 x 5 plus the ticker, listener and leader-lock connections
+        value: "3" # per worker: 2 x 3 pooled, plus a listener and the leader lock per worker (about 9 in all) to stay small for Supabase's pooler
       - key: TRUSTED_PROXY_COUNT
-        value: "2" # browser -> Vercel -> Render: the client address is the 2nd entry from the right of X-Forwarded-For
+        value: "1" # browser -> Render: the client address is the last entry of X-Forwarded-For. Verify after deploying (docs/10)
       - key: RUN_TICKER
         value: "1"
       - key: LOG_LEVEL
