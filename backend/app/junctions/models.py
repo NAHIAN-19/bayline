@@ -18,6 +18,11 @@ class ControllerMode(models.TextChoices):
     MANUAL = "MANUAL"  # waits for POST /api/controller/ack (simulation panel)
 
 
+class JunctionStatus(models.TextChoices):
+    ACTIVE = "ACTIVE"
+    OUT_OF_SERVICE = "OUT_OF_SERVICE"  # a person took it out (accident, roadworks): all red, handled by hand
+
+
 class Junction(BaseModel):
     """Identity and configuration. Changes rarely; never the lock target."""
 
@@ -41,11 +46,21 @@ class Junction(BaseModel):
     presence_max_seconds = models.PositiveIntegerField(default=1800)
     ack_latency_ms = models.PositiveSmallIntegerField(default=300)  # simulated AUTO controller only
     controller_mode = models.CharField(max_length=8, choices=ControllerMode.choices, default=ControllerMode.AUTO)
-    is_active = models.BooleanField(default=True)
+    status = models.CharField(max_length=16, choices=JunctionStatus.choices, default=JunctionStatus.ACTIVE)
+    status_reason = models.CharField(
+        max_length=200, null=True, blank=True
+    )  # why it is out of service; null when ACTIVE
+    status_changed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [
             models.CheckConstraint(condition=Q(code__regex=r"^[A-Z0-9]{1,8}$"), name="junction_code_format"),
+            models.CheckConstraint(condition=Q(status__in=JunctionStatus.values), name="junction_status_valid"),
+            models.CheckConstraint(
+                condition=(Q(status="ACTIVE") & Q(status_reason__isnull=True))
+                | (Q(status="OUT_OF_SERVICE") & Q(status_reason__isnull=False)),
+                name="junction_status_reason_matches",
+            ),
             models.CheckConstraint(
                 condition=Q(yellow_seconds__gte=5, yellow_seconds__lte=60), name="junction_yellow_min5"
             ),

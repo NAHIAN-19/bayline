@@ -64,6 +64,7 @@ POLICY: dict[tuple[str, str], Rule] = {
     ("POST", "api/junctions/<uuid:junction_id>/commands"): users("OPERATOR"),
     ("PUT", "api/junctions/<uuid:junction_id>/queue-hold"): users("OPERATOR"),
     ("DELETE", "api/junctions/<uuid:junction_id>/queue-hold"): users("OPERATOR"),
+    ("PUT", "api/junctions/<uuid:junction_id>/status"): users("OPERATOR"),
     ("POST", "api/telemetry/events"): users_or("OPERATOR", "TELEMETRY"),
     ("POST", "api/controller/ack"): users_or("OPERATOR", "CONTROLLER"),
     # --- administration (ADMIN only)

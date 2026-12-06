@@ -34,6 +34,7 @@ from .domain.state_machine import (
     initial_state,
     on_ack,
     on_command,
+    on_out_of_service,
     on_recover,
     on_tick,
 )
@@ -60,6 +61,7 @@ from .models import (
     ControllerCommand,
     Junction,
     JunctionState,
+    JunctionStatus,
     OperatorCommand,
 )
 
@@ -98,7 +100,7 @@ def lock_junction(junction_id, *, skip_locked: bool = False) -> Locked | None:
         "junction"
     )
     try:
-        row = qs.get(pk=junction_id, junction__is_active=True)
+        row = qs.get(pk=junction_id)
     except (JunctionState.DoesNotExist, ValueError):
         return None
     return Locked(row.junction, row, config_from_junction(row.junction), state_from_model(row))
@@ -399,6 +401,51 @@ def _queue_hold_write(junction_id, until, spec, *, actor, correlation_id, now, o
         return selectors.junction_snapshot_get(lk.junction.pk, now)
 
 
+@busy_on_lock_timeout
+def junction_status_set(
+    *,
+    actor: Principal,
+    junction_id,
+    status: str,
+    reason: str | None,
+    correlation_id: str | None,
+    now: datetime | None = None,
+) -> dict:
+    """Take a junction out of service (accident, roadworks) or put it back.
+
+    Out: the engine drives it to the safe all red (FAIL_SAFE behaviour) and it stays there; only a person brings it back.
+    Back: the flag is cleared, then the junction resumes AUTOMATIC if the controller confirms all red, otherwise it stays in
+    FAIL_SAFE and an operator finishes with RETURN_TO_AUTOMATIC. Asking for the status it already has changes nothing."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        lk = lock_junction(junction_id)
+        if lk is None:
+            raise NotFound("Junction not found.")
+        if lk.junction.status == status:
+            return selectors.junction_snapshot_get(lk.junction.pk, now)
+        if status == JunctionStatus.OUT_OF_SERVICE:
+            Junction.objects.filter(pk=lk.junction.pk).update(
+                status=status, status_reason=reason, status_changed_at=now, updated_at=now
+            )
+            result = on_out_of_service(lk.state, lk.config, queues_for(lk, now), now)
+            spec = AuditSpec(AuditEvent.JUNCTION_OUT_OF_SERVICE, None, {"reason": reason})
+        else:
+            Junction.objects.filter(pk=lk.junction.pk).update(
+                status=status, status_reason=None, status_changed_at=now, updated_at=now
+            )
+            try:
+                result = on_command(
+                    lk.state, lk.config, queues_for(lk, now), Command(CommandType.RETURN_TO_AUTOMATIC), now
+                )
+            except DomainRejection:
+                result = StepResult(
+                    lk.state
+                )  # not safe to resume yet: an operator does it once the controller confirms
+            spec = AuditSpec(AuditEvent.JUNCTION_IN_SERVICE, None, {})
+        apply_result(lk, result, now=now, actor=actor, correlation_id=correlation_id, audit=[spec], force_bump=True)
+        return selectors.junction_snapshot_get(lk.junction.pk, now)
+
+
 def junction_snapshot(*, junction_id, now: datetime | None = None) -> dict:
     """Read the snapshot; if a deadline is overdue (the ticker stalled), advance it first so a stall self-corrects (ADR-004)."""
     now = now or timezone.now()
@@ -456,6 +503,14 @@ def junction_command_submit(
                 )
             queues = queues_for(lk, now)
             try:
+                if (
+                    lk.junction.status == JunctionStatus.OUT_OF_SERVICE
+                    and command_type is CommandType.RETURN_TO_AUTOMATIC
+                ):
+                    raise DomainRejection(
+                        "JUNCTION_OUT_OF_SERVICE",
+                        "This junction was taken out of service. Return it to service first (PUT /api/junctions/{id}/status).",
+                    )
                 result = on_command(lk.state, lk.config, queues, Command(command_type, direction, ttl_seconds), now)
             except DomainRejection as exc:
                 rejection = exc
@@ -596,7 +651,7 @@ def junction_recover_all(*, now: datetime | None = None) -> int:
     """Boot recovery (docs/04): assume nothing about the controller. Idempotent; one junction per transaction."""
     now = now or timezone.now()
     count = 0
-    for jid in list(Junction.objects.filter(is_active=True).values_list("pk", flat=True)):
+    for jid in list(Junction.objects.values_list("pk", flat=True)):
         with transaction.atomic():
             lk = lock_junction(jid)
             if lk is None:

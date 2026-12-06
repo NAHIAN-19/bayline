@@ -43,6 +43,7 @@ MANUAL_TTL_MAX_SECONDS = 600
 RECHECK_SECONDS = 1.0
 
 _DEFAULT_STRATEGY = WeightedScoreStrategy()
+OUT_OF_SERVICE_REASON = "OUT_OF_SERVICE"  # the degraded_reason of a junction a person took out of service
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,15 @@ def on_ack(
     st.progress()
     st.settle()
     return st.finish(outcome)
+
+
+def on_out_of_service(state: JunctionState, config: JunctionConfig, queues: QueueView, now: datetime) -> StepResult:
+    """A person took the junction out of service (accident, roadworks). Same safe behaviour as FAIL_SAFE: desired is the
+    all red, nothing progresses on its own, and only a human brings it back. Works from any mode; idempotent."""
+    st = _Step(state, config, queues, now, _DEFAULT_STRATEGY)
+    st.to_fail_safe(OUT_OF_SERVICE_REASON)
+    st.settle()
+    return st.finish()
 
 
 def on_recover(state: JunctionState, config: JunctionConfig, now: datetime) -> StepResult:

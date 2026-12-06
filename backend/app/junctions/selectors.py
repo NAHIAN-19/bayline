@@ -79,6 +79,9 @@ def snapshot_build(junction: Junction, s: JunctionState, rows: list[QueueRow], n
         "id": junction.id,
         "code": junction.code,
         "name": junction.name,
+        "status": junction.status,
+        "status_reason": junction.status_reason,
+        "status_changed_at": junction.status_changed_at,
         "config": {
             "phase_groups": junction.phase_groups,
             "timings": {
@@ -125,7 +128,7 @@ def snapshot_build(junction: Junction, s: JunctionState, rows: list[QueueRow], n
 def junction_snapshot_get(junction_id, now: datetime) -> dict:
     """<= 2 queries: junction+state in one join, then the queue summary."""
     try:
-        s = JunctionState.objects.select_related("junction").get(pk=junction_id, junction__is_active=True)
+        s = JunctionState.objects.select_related("junction").get(pk=junction_id)
     except (JunctionState.DoesNotExist, ValueError):
         raise NotFound("Junction not found.") from None
     return snapshot_build(s.junction, s, queue_rows(junction_id, presence_cutoff(s.junction, s, now)), now)
@@ -134,21 +137,26 @@ def junction_snapshot_get(junction_id, now: datetime) -> dict:
 JUNCTION_SORTS = {"code": "junction__code", "name": "junction__name", "mode": "mode", "updated_at": "updated_at"}
 
 
-def junction_list(*, search=None, mode=None, controller_status=None, sort=None, limit: int = 100) -> list[dict]:
+def junction_list(
+    *, search=None, mode=None, controller_status=None, status=None, sort=None, limit: int = 100
+) -> list[dict]:
     """2 queries max, capped at 100. Search matches code or name (case-insensitive substring)."""
-    qs = JunctionState.objects.filter(junction__is_active=True).select_related("junction")
+    qs = JunctionState.objects.select_related("junction")
     if search:
         qs = qs.filter(Q(junction__code__icontains=search) | Q(junction__name__icontains=search))
     if mode:
         qs = qs.filter(mode=mode)
     if controller_status:
         qs = qs.filter(controller_status=controller_status)
+    if status:
+        qs = qs.filter(junction__status=status)
     rows = qs.order_by(*order_by(sort, JUNCTION_SORTS, "code", tiebreak="junction_id"))[:limit]
     return [
         {
             "id": s.junction_id,
             "code": s.junction.code,
             "name": s.junction.name,
+            "status": s.junction.status,
             "mode": s.mode,
             "controller_status": s.controller_status,
             "updated_at": s.updated_at,
@@ -159,7 +167,7 @@ def junction_list(*, search=None, mode=None, controller_status=None, sort=None, 
 
 def junction_exists(junction_id) -> bool:
     try:
-        return Junction.objects.filter(pk=junction_id, is_active=True).exists()
+        return Junction.objects.filter(pk=junction_id).exists()
     except ValueError:
         return False
 

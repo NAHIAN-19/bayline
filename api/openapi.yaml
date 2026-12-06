@@ -793,6 +793,14 @@ paths:
           - mode
           - name
           - updated_at
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - ACTIVE
+          - OUT_OF_SERVICE
+        description: ACTIVE or OUT_OF_SERVICE.
       tags:
       - Junctions
       security:
@@ -1182,6 +1190,8 @@ paths:
             - JUNCTION_UPDATED
             - QUEUE_HOLD_SET
             - QUEUE_HOLD_RELEASED
+            - JUNCTION_OUT_OF_SERVICE
+            - JUNCTION_IN_SERVICE
         description: Repeatable, e.g. `?event_type=PHASE_CHANGED&event_type=MODE_CHANGED`.
         explode: true
       - in: query
@@ -1365,6 +1375,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/QueueHoldReleasedEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/junctions/{junction_id}/status:
+    put:
+      operationId: junctions_status_set
+      description: |-
+        `OUT_OF_SERVICE` (needs a `reason`) drives the junction to the safe all red and holds it there: nothing progresses on its own, manual green and RETURN_TO_AUTOMATIC are refused (`JUNCTION_OUT_OF_SERVICE`), sensors keep reporting and the queues keep counting. Use it for an accident or roadworks, then direct traffic by hand.
+
+        `ACTIVE` puts it back: the junction resumes AUTOMATIC if the controller confirms all red, otherwise it stays in FAIL_SAFE and an operator finishes with RETURN_TO_AUTOMATIC. Asking for the status it already has changes nothing. Audited as `JUNCTION_OUT_OF_SERVICE` / `JUNCTION_IN_SERVICE` with who and why.
+      summary: Take a junction out of service, or put it back
+      parameters:
+      - in: path
+        name: junction_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - Commands
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JunctionStatusStatusInputRequest'
+        required: true
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JunctionStatusEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
         '401':
           content:
@@ -2244,6 +2323,14 @@ components:
           type: string
         name:
           type: string
+        status:
+          allOf:
+          - $ref: '#/components/schemas/JunctionStatusEnum'
+          description: |-
+            ACTIVE, or OUT_OF_SERVICE: a person took the junction out (accident, roadworks). It is held at all red (mode FAIL_SAFE) and handled by hand until someone puts it back.
+
+            * `ACTIVE` - Active
+            * `OUT_OF_SERVICE` - Out Of Service
         mode:
           $ref: '#/components/schemas/ModeEnum'
         controller_status:
@@ -2257,6 +2344,7 @@ components:
       - id
       - mode
       - name
+      - status
       - updated_at
     JunctionQueueHoldHoldInputRequest:
       type: object
@@ -2269,6 +2357,42 @@ components:
           minimum: 60
           default: 1800
           description: 60-14400 s (default 1800).
+    JunctionStatusEnum:
+      enum:
+      - ACTIVE
+      - OUT_OF_SERVICE
+      type: string
+      description: |-
+        * `ACTIVE` - Active
+        * `OUT_OF_SERVICE` - Out Of Service
+    JunctionStatusEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/SnapshotOut'
+      required:
+      - data
+      - message
+    JunctionStatusStatusInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        status:
+          $ref: '#/components/schemas/JunctionStatusEnum'
+        reason:
+          type: string
+          minLength: 1
+          description: Required when taking a junction out of service (it goes in
+            the audit log).
+          maxLength: 200
+      required:
+      - status
     JunctionUpdatedEnvelope:
       type: object
       properties:
@@ -2706,6 +2830,22 @@ components:
           type: string
         name:
           type: string
+        status:
+          allOf:
+          - $ref: '#/components/schemas/JunctionStatusEnum'
+          description: |-
+            ACTIVE, or OUT_OF_SERVICE: a person took the junction out (accident, roadworks). It is held at all red (mode FAIL_SAFE) and handled by hand until someone puts it back.
+
+            * `ACTIVE` - Active
+            * `OUT_OF_SERVICE` - Out Of Service
+        status_reason:
+          type: string
+          nullable: true
+          description: Why it is out of service; null while ACTIVE.
+        status_changed_at:
+          type: string
+          format: date-time
+          nullable: true
         config:
           $ref: '#/components/schemas/ConfigOut'
         state:
@@ -2728,6 +2868,9 @@ components:
       - queues
       - server_time
       - state
+      - status
+      - status_changed_at
+      - status_reason
     StateOut:
       type: object
       properties:

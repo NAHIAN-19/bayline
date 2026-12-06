@@ -2,14 +2,24 @@
 
 from rest_framework import serializers
 
+from app.junctions.models import JunctionStatus
+
 MODES = ["AUTOMATIC", "MANUAL", "EMERGENCY", "DEGRADED", "FAIL_SAFE"]
 SIGNALS_HELP = "Direction -> RED | YELLOW | GREEN."
+
+
+STATUSES = JunctionStatus.choices
+STATUS_HELP = (
+    "ACTIVE, or OUT_OF_SERVICE: a person took the junction out (accident, roadworks). It is held at all red (mode "
+    "FAIL_SAFE) and handled by hand until someone puts it back."
+)
 
 
 class JunctionListItem(serializers.Serializer):
     id = serializers.UUIDField()
     code = serializers.CharField()
     name = serializers.CharField()
+    status = serializers.ChoiceField(choices=STATUSES, help_text=STATUS_HELP)
     mode = serializers.ChoiceField(choices=MODES)
     controller_status = serializers.ChoiceField(choices=["ONLINE", "OFFLINE", "UNKNOWN"])
     updated_at = serializers.DateTimeField()
@@ -119,6 +129,9 @@ class SnapshotOut(serializers.Serializer):
     id = serializers.UUIDField()
     code = serializers.CharField()
     name = serializers.CharField()
+    status = serializers.ChoiceField(choices=STATUSES, help_text=STATUS_HELP)
+    status_reason = serializers.CharField(allow_null=True, help_text="Why it is out of service; null while ACTIVE.")
+    status_changed_at = serializers.DateTimeField(allow_null=True)
     config = ConfigOut()
     state = StateOut()
     queues = serializers.DictField(child=QueueOut(), help_text="Per direction.")

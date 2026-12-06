@@ -74,6 +74,7 @@ SPECTACULAR_SETTINGS = {
     "ENUM_NAME_OVERRIDES": {
         "RoleEnum": "app.accounts.models.Role",
         "TickerRoleEnum": "app.junctions.apis.health_apis.TICKER_ROLES",
+        "JunctionStatusEnum": "app.junctions.models.JunctionStatus",
     },
     "TAGS": [
         {"name": "Auth", "description": "Sign in, refresh, sign out, WebSocket tickets."},

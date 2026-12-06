@@ -5,6 +5,7 @@ from rest_framework import serializers
 
 from app.junctions import selectors, services
 from app.junctions.domain.types import AuditEvent, Mode
+from app.junctions.models import JunctionStatus
 from app.shared.apis import BaseApi
 from app.shared.docs import errors, ok
 from app.shared.exceptions import ValidationFailed
@@ -13,7 +14,7 @@ from app.shared.pagination import DEFAULT_LIMIT, MAX_LIMIT
 from app.shared.permissions import principal_of
 from app.shared.serializers import AwareDateTimeField, StrictInputSerializer, StrictIntegerField
 
-from .serializers_out import HistoryOut, JunctionListItem, SnapshotOut
+from .serializers_out import STATUSES, HistoryOut, JunctionListItem, SnapshotOut
 
 DIRECTION_RE = re.compile(r"[A-Z][A-Z0-9_]{0,7}")
 
@@ -94,6 +95,7 @@ class JunctionsApi(BaseApi):
         search = serializers.CharField(required=False, max_length=80)
         mode = serializers.ChoiceField(choices=[m.value for m in Mode], required=False)
         controller_status = serializers.ChoiceField(choices=["ONLINE", "OFFLINE", "UNKNOWN"], required=False)
+        status = serializers.ChoiceField(choices=STATUSES, required=False)
         sort = serializers.ChoiceField(choices=sort_choices(*selectors.JUNCTION_SORTS), required=False)
         limit = serializers.IntegerField(min_value=1, max_value=100, required=False, default=100)
 
@@ -107,6 +109,7 @@ class JunctionsApi(BaseApi):
             OpenApiParameter("search", str, description="Case-insensitive substring of the code or name."),
             OpenApiParameter("mode", str, enum=[m.value for m in Mode]),
             OpenApiParameter("controller_status", str, enum=["ONLINE", "OFFLINE", "UNKNOWN"]),
+            OpenApiParameter("status", str, enum=JunctionStatus.values, description="ACTIVE or OUT_OF_SERVICE."),
             OpenApiParameter("sort", str, enum=sort_choices(*selectors.JUNCTION_SORTS)),
             OpenApiParameter("limit", int, description="1-100, default 100."),
         ],
@@ -257,6 +260,54 @@ class JunctionQueueHoldApi(BaseApi):
             correlation_id=getattr(request._request, "request_id", None),
         )
         return self.respond(snapshot, message="Queue hold ended.")
+
+
+class JunctionStatusApi(BaseApi):
+    """PUT sets the status. OPERATOR, because the person on shift is who sees the accident and who must act first."""
+
+    required_role = "OPERATOR"
+    throttle_scope = "command"
+
+    class StatusInput(StrictInputSerializer):
+        status = serializers.ChoiceField(choices=STATUSES)
+        reason = serializers.CharField(
+            required=False,
+            max_length=200,
+            help_text="Required when taking a junction out of service (it goes in the audit log).",
+        )
+
+        def validate(self, attrs):
+            if attrs["status"] == "OUT_OF_SERVICE" and not attrs.get("reason"):
+                raise serializers.ValidationError({"reason": ["Say why the junction is being taken out of service."]})
+            return attrs
+
+    @extend_schema(
+        tags=["Commands"],
+        operation_id="junctions_status_set",
+        summary="Take a junction out of service, or put it back",
+        description="`OUT_OF_SERVICE` (needs a `reason`) drives the junction to the safe all red and holds it there: nothing "
+        "progresses on its own, manual green and RETURN_TO_AUTOMATIC are refused (`JUNCTION_OUT_OF_SERVICE`), sensors keep "
+        "reporting and the queues keep counting. Use it for an accident or roadworks, then direct traffic by hand.\n\n"
+        "`ACTIVE` puts it back: the junction resumes AUTOMATIC if the controller confirms all red, otherwise it stays in "
+        "FAIL_SAFE and an operator finishes with RETURN_TO_AUTOMATIC. Asking for the status it already has changes nothing. "
+        "Audited as `JUNCTION_OUT_OF_SERVICE` / `JUNCTION_IN_SERVICE` with who and why.",
+        request=StatusInput,
+        responses={200: ok(SnapshotOut, "JunctionStatusEnvelope"), **errors(400, 401, 403, 404, 429, 503)},
+    )
+    def put(self, request, junction_id):
+        data = self.StatusInput(data=request.data)
+        data.is_valid(raise_exception=True)
+        snapshot = services.junction_status_set(
+            actor=principal_of(request),
+            junction_id=junction_id,
+            status=data.validated_data["status"],
+            reason=data.validated_data.get("reason"),
+            correlation_id=getattr(request._request, "request_id", None),
+        )
+        message = (
+            "Junction taken out of service." if snapshot["status"] == "OUT_OF_SERVICE" else "Junction is in service."
+        )
+        return self.respond(snapshot, message=message)
 
 
 class HistoryQuery(StrictInputSerializer):
