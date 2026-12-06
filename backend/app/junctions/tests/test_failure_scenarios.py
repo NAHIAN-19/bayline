@@ -275,3 +275,31 @@ def test_a_sensor_in_an_unknown_direction_cannot_poison_the_queue(make_user):
         arrive(op, junction, "UP", "V1")
     age(junction, 0)
     assert_safe(junction)
+
+
+def test_an_alert_says_since_when_the_mode_was_entered_not_when_anything_last_changed(make_user):
+    """'FAIL_SAFE since 14:02' must not quietly reset every time a sensor event arrives."""
+    junction = make_junction("A", controller_mode="MANUAL")
+    settle_green(junction)
+    op = operator(make_user)
+    services.junction_command_submit(
+        actor=op,
+        junction_id=junction.pk,
+        command_type=CommandType.MANUAL_GREEN_REQUEST,
+        direction="E",
+        ttl_seconds=60,
+        idempotency_key=None,
+        correlation_id=None,
+    )
+    ack_pending(junction, result="OFFLINE")
+    entered = JunctionState.objects.get(pk=junction.pk).mode_since
+    first = {a["code"]: a["since"] for a in services.junction_snapshot(junction_id=junction.pk)["state"]["alerts"]}
+    assert first["FAIL_SAFE"] == entered
+
+    later = timezone.now() + timedelta(seconds=5)
+    arrive(op, junction, "N", "V1", now=later)  # a perfectly normal sensor event bumps updated_at
+    assert JunctionState.objects.get(pk=junction.pk).updated_at > entered
+    again = {
+        a["code"]: a["since"] for a in services.junction_snapshot(junction_id=junction.pk, now=later)["state"]["alerts"]
+    }
+    assert again["FAIL_SAFE"] == entered and again["CONTROLLER_OFFLINE"] == entered

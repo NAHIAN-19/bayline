@@ -80,6 +80,7 @@ def initial_state(config: JunctionConfig, now: datetime) -> JunctionState:
         controller_status=ControllerStatus.UNKNOWN,
         phase_started_at=now,
         next_wakeup_at=now + timedelta(seconds=config.all_red_seconds),
+        mode_since=now,
     )
 
 
@@ -200,6 +201,7 @@ class _Step:
     def set_mode(self, mode: Mode, **changes) -> None:
         if mode is not self.s.mode:
             self.audit(AuditEvent.MODE_CHANGED, **{"from": str(self.s.mode), "to": str(mode)})
+            changes["mode_since"] = self.now
         self.set(mode=mode, **changes)
 
     # ---- controller commands (desired state; the ACK confirms the actual state)

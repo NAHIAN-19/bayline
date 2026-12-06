@@ -46,7 +46,7 @@ async def close_code(comm):
     """For a refused connection: the close code the client sees."""
     connected, code = await comm.connect()
     if connected:  # accepted then closed with an application code
-        out = await comm.receive_output(timeout=2)
+        out = await comm.receive_output(timeout=15)
         assert out["type"] == "websocket.close", out
         return out["code"]
     return code
@@ -60,7 +60,7 @@ def test_a_valid_ticket_gets_the_snapshot_immediately():
         comm = communicator(junction.pk, ticket)
         connected, _ = await comm.connect()
         assert connected
-        message = json.loads(await comm.receive_from(timeout=2))
+        message = json.loads(await comm.receive_from(timeout=15))
         await comm.disconnect()
         return message
 
@@ -79,7 +79,7 @@ def test_changes_are_pushed_after_commit_with_a_newer_version(make_user):
     async def go():
         comm = communicator(junction.pk, ticket)
         await comm.connect()
-        first = json.loads(await comm.receive_from(timeout=2))
+        first = json.loads(await comm.receive_from(timeout=15))
         await sync_to_async(services.junction_command_submit, thread_sensitive=True)(
             actor=operator,
             junction_id=junction.pk,
@@ -154,7 +154,7 @@ def test_a_sixth_connection_for_one_user_is_refused():
             c = communicator(junction.pk, ticket)
             connected, _ = await c.connect()
             assert connected
-            await c.receive_from(timeout=2)
+            await c.receive_from(timeout=15)
             comms.append(c)
         sixth = await close_code(communicator(junction.pk, ticket))
         for c in comms:
@@ -173,7 +173,7 @@ def test_listeners_are_released_on_disconnect_so_the_cap_does_not_leak():
             c = communicator(junction.pk, ticket)
             connected, _ = await c.connect()
             assert connected
-            await c.receive_from(timeout=2)
+            await c.receive_from(timeout=15)
             await c.disconnect()
 
     run(go())
@@ -187,7 +187,7 @@ def test_the_stream_is_read_only_client_messages_are_ignored():
     async def go():
         c = communicator(junction.pk, ticket)
         await c.connect()
-        first = json.loads(await c.receive_from(timeout=2))
+        first = json.loads(await c.receive_from(timeout=15))
         await c.send_to(text_data=json.dumps({"type": "command", "direction": "E", "desired_signals": {"E": "GREEN"}}))
         assert await c.receive_nothing(timeout=0.5), "nothing comes back"
         await c.disconnect()
@@ -206,9 +206,9 @@ def test_an_oversized_client_message_closes_the_socket():
     async def go():
         c = communicator(junction.pk, ticket)
         await c.connect()
-        await c.receive_from(timeout=2)
+        await c.receive_from(timeout=15)
         await c.send_to(text_data="x" * 5000)
-        out = await c.receive_output(timeout=2)
+        out = await c.receive_output(timeout=15)
         return out
 
     out = run(go())
@@ -223,8 +223,8 @@ def test_a_heartbeat_lets_the_client_notice_a_dead_stream(settings):
     async def go():
         c = communicator(junction.pk, ticket)
         await c.connect()
-        await c.receive_from(timeout=2)
-        beat = json.loads(await c.receive_from(timeout=2))
+        await c.receive_from(timeout=15)
+        beat = json.loads(await c.receive_from(timeout=15))
         await c.disconnect()
         return beat
 

@@ -97,6 +97,9 @@ class JunctionState(models.Model):
     )  # last command that missed its deadline (late-ACK matching)
     degraded_retries = models.PositiveSmallIntegerField(default=0)
     degraded_reason = models.CharField(max_length=32, null=True, blank=True)
+    mode_since = models.DateTimeField(
+        null=True, blank=True
+    )  # when the current mode was entered (null only for rows from before this column)
     version = models.BigIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
 

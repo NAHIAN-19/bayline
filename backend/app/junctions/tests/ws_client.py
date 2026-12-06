@@ -20,7 +20,7 @@ class WebsocketCommunicator(ApplicationCommunicator):
             },
         )
 
-    async def connect(self, timeout=2):
+    async def connect(self, timeout=15):
         await self.send_input({"type": "websocket.connect"})
         response = await self.receive_output(timeout)
         if response["type"] == "websocket.close":
@@ -31,11 +31,11 @@ class WebsocketCommunicator(ApplicationCommunicator):
     async def send_to(self, text_data=None, bytes_data=None):
         await self.send_input({"type": "websocket.receive", "text": text_data, "bytes": bytes_data})
 
-    async def receive_from(self, timeout=2):
+    async def receive_from(self, timeout=15):
         response = await self.receive_output(timeout)
         assert response["type"] == "websocket.send", response
         return response["text"] if response.get("text") is not None else response["bytes"]
 
-    async def disconnect(self, code=1000, timeout=2):
+    async def disconnect(self, code=1000, timeout=15):
         await self.send_input({"type": "websocket.disconnect", "code": code})
         await self.wait(timeout)

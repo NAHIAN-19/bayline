@@ -21,7 +21,7 @@ simulated AUTO controller) (CHECKs for sane ranges, `max_green > min_green`), `c
 **JunctionState** (1:1 with Junction, PK = `junction_id`; THE LOCK TARGET): `mode`, `phase`, `active_group` (nullable),
 `target_group` (nullable), `desired_signals` JSONB, `actual_signals` JSONB, `controller_status`, `phase_started_at`,
 `next_wakeup_at` (nullable), `manual_group`, `manual_expires_at`, `emergency_group`, `emergency_started_at`,
-`degraded_retries`, `degraded_reason`, `version` bigint (increment per state change), `updated_at`.
+`degraded_retries`, `degraded_reason`, `mode_since` (when the current mode was entered; alerts report this, because `updated_at` moves on every sensor event), `version` bigint (increment per state change), `updated_at`.
 Constraints: CHECK mode in (...); CHECK phase in (...); CHECK `phase = 'ALL_RED' OR active_group IS NOT NULL`.
 Index: partial `(next_wakeup_at) WHERE next_wakeup_at IS NOT NULL` (ticker lookup stays cheap at any junction count).
 **ControllerCommand** (outbox): `id` bigint PK, `junction` FK, `kind` (`SET_SIGNALS`), `desired_signals` JSONB, `desired_phase`,

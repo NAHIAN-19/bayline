@@ -103,6 +103,7 @@ def state_from_model(m: JunctionState) -> DomainState:
         timed_out_command=_pending_from_json(m.timed_out_command),
         degraded_retries=m.degraded_retries,
         degraded_reason=m.degraded_reason,
+        mode_since=m.mode_since or m.updated_at,  # rows from before the column existed fall back to their last change
         version=m.version,
     )
 
@@ -130,5 +131,6 @@ def state_to_fields(s: DomainState) -> dict:
         "timed_out_command": _pending_to_json(s.timed_out_command),
         "degraded_retries": s.degraded_retries,
         "degraded_reason": s.degraded_reason,
+        "mode_since": s.mode_since,
         "version": s.version,
     }

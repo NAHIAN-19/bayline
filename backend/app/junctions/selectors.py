@@ -35,16 +35,25 @@ def queue_rows(junction_id, now: datetime) -> list[QueueRow]:
 
 def derive_alerts(s: JunctionState, now: datetime) -> list[dict]:
     alerts = []
+    # "since" is when the mode was ENTERED. updated_at moves on every sensor event and would make a long fail-safe look brand new.
+    entered = s.mode_since or s.updated_at
     if s.mode == "FAIL_SAFE":
-        alerts.append({"code": "FAIL_SAFE", "since": s.updated_at})
+        alerts.append({"code": "FAIL_SAFE", "since": entered})
     elif s.mode == "DEGRADED":
-        alerts.append({"code": "DEGRADED", "since": s.updated_at})
+        alerts.append({"code": "DEGRADED", "since": entered})
     if s.controller_status == "OFFLINE":
-        alerts.append({"code": "CONTROLLER_OFFLINE", "since": s.updated_at})
+        alerts.append(
+            {"code": "CONTROLLER_OFFLINE", "since": entered if s.mode in ("FAIL_SAFE", "DEGRADED") else s.updated_at}
+        )
     if s.pending_command_id is not None and s.pending_ack_deadline and now > s.pending_ack_deadline:
         alerts.append({"code": "ACK_OVERDUE", "since": s.pending_ack_deadline})
     if s.pending_command_id is None and s.desired_signals != s.actual_signals:
-        alerts.append({"code": "DESIRED_ACTUAL_MISMATCH", "since": s.updated_at})
+        alerts.append(
+            {
+                "code": "DESIRED_ACTUAL_MISMATCH",
+                "since": entered if s.mode in ("FAIL_SAFE", "DEGRADED") else s.updated_at,
+            }
+        )
     return alerts
 
 

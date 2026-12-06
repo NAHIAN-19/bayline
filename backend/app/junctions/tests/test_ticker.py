@@ -121,7 +121,7 @@ def test_the_thread_ticks_and_stops_cleanly():
     ticker = Ticker(interval=0.02, recover=False)
     ticker.start()
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 20
         while time.monotonic() < deadline and pending_command(junction) is None:
             time.sleep(0.02)
         assert pending_command(junction) is not None

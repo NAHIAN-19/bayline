@@ -593,3 +593,31 @@ def test_the_engine_refuses_to_produce_conflicting_desired_signals_even_if_deriv
     monkeypatch.setattr(state_machine, "derive_signals", lambda *a, **k: bad)
     with pytest.raises(InvariantViolation):
         plant.tick(2)
+
+
+# ---- mode_since: when the CURRENT mode was entered (operators read "FAIL_SAFE since 14:02"; it must not drift)
+def test_mode_since_starts_at_creation(cfg):
+    assert initial_state(cfg, at(0)).mode_since == at(0)
+
+
+def test_mode_since_is_the_moment_the_mode_changed(plant):
+    plant.tick(2)
+    plant.ack(2.2, AckResult.NACK)
+    assert plant.state.mode is Mode.DEGRADED and plant.state.mode_since == at(2.2)
+
+
+def test_other_events_do_not_move_mode_since_while_the_mode_stays(plant):
+    plant.tick(2)
+    plant.ack(2.2, AckResult.NACK)
+    entered = plant.state.mode_since
+    plant.telemetry(5)
+    plant.tick(9)
+    with pytest.raises(DomainRejection):  # rejected while DEGRADED; must not touch the timestamp either
+        plant.command(10, CommandType.RETURN_TO_AUTOMATIC)
+    assert plant.state.mode is Mode.DEGRADED and plant.state.mode_since == entered
+
+
+def test_mode_since_moves_when_the_mode_changes_again(plant):
+    plant.tick(2)
+    plant.ack(2.2, AckResult.OFFLINE)
+    assert plant.state.mode is Mode.FAIL_SAFE and plant.state.mode_since == at(2.2)

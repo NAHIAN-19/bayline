@@ -182,6 +182,7 @@ class JunctionState:
     timed_out_command: PendingCommand | None = None
     degraded_retries: int = 0
     degraded_reason: str | None = None
+    mode_since: datetime | None = None  # when the CURRENT mode was entered (alerts say "FAIL_SAFE since ...")
     version: int = 0
 
 
