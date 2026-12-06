@@ -5,7 +5,7 @@ from app.junctions.domain.types import EventKind, VehicleType
 from app.shared import validators
 from app.shared.apis import BaseApi
 from app.shared.docs import errors, ok
-from app.shared.permissions import principal_of
+from app.shared.permissions import correlation_of, principal_of
 from app.shared.serializers import AwareDateTimeField, StrictInputSerializer, StrictIntegerField
 from app.telemetry import services
 
@@ -95,7 +95,7 @@ class TelemetryEventApi(BaseApi):
         result = services.telemetry_event_ingest(
             actor=principal_of(request),
             payload=data.validated_data,
-            correlation_id=getattr(request._request, "request_id", None),
+            correlation_id=correlation_of(request),
         )
         body = {k: getattr(result, k) for k in ("event_id", "outcome", "duplicate", "queue_counts", "mode", "version")}
         return self.respond(

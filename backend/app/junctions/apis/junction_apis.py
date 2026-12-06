@@ -11,7 +11,7 @@ from app.shared.docs import errors, ok
 from app.shared.exceptions import ValidationFailed
 from app.shared.listing import parse_query, sort_choices
 from app.shared.pagination import DEFAULT_LIMIT, MAX_LIMIT
-from app.shared.permissions import principal_of
+from app.shared.permissions import correlation_of, principal_of
 from app.shared.serializers import AwareDateTimeField, StrictInputSerializer, StrictIntegerField
 
 from .serializers_out import STATUSES, HistoryOut, JunctionListItem, SnapshotOut
@@ -150,7 +150,7 @@ class JunctionsApi(BaseApi):
         snapshot = services.junction_create(
             actor=principal_of(request),
             payload=data.validated_data,
-            correlation_id=getattr(request._request, "request_id", None),
+            correlation_id=correlation_of(request),
         )
         return self.respond(snapshot, message="Junction created.", status_code=201)
 
@@ -206,7 +206,7 @@ class JunctionDetailApi(BaseApi):
             actor=principal_of(request),
             junction_id=junction_id,
             payload=data.validated_data,
-            correlation_id=getattr(request._request, "request_id", None),
+            correlation_id=correlation_of(request),
         )
         return self.respond(snapshot, message="Junction updated.")
 
@@ -240,7 +240,7 @@ class JunctionQueueHoldApi(BaseApi):
             actor=principal_of(request),
             junction_id=junction_id,
             ttl_seconds=data.validated_data["ttl_seconds"],
-            correlation_id=getattr(request._request, "request_id", None),
+            correlation_id=correlation_of(request),
         )
         return self.respond(snapshot, message="Queue hold started.")
 
@@ -257,7 +257,7 @@ class JunctionQueueHoldApi(BaseApi):
         snapshot = services.junction_queue_hold_release(
             actor=principal_of(request),
             junction_id=junction_id,
-            correlation_id=getattr(request._request, "request_id", None),
+            correlation_id=correlation_of(request),
         )
         return self.respond(snapshot, message="Queue hold ended.")
 
@@ -302,7 +302,7 @@ class JunctionStatusApi(BaseApi):
             junction_id=junction_id,
             status=data.validated_data["status"],
             reason=data.validated_data.get("reason"),
-            correlation_id=getattr(request._request, "request_id", None),
+            correlation_id=correlation_of(request),
         )
         message = (
             "Junction taken out of service." if snapshot["status"] == "OUT_OF_SERVICE" else "Junction is in service."

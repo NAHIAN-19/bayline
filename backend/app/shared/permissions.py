@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 
 from rest_framework.permissions import BasePermission
@@ -24,6 +25,16 @@ class Principal:
     @property
     def actor_type(self) -> str:
         return "OPERATOR" if self.kind == "user" else "DEVICE"
+
+
+def correlation_of(request) -> str | None:
+    """The request id as an audit correlation id. X-Request-ID may be any safe trace string, but the audit columns are UUIDs,
+    so anything else is simply not recorded there (it still travels in the logs and the response header)."""
+    raw = getattr(getattr(request, "_request", request), "request_id", None)
+    try:
+        return str(uuid.UUID(raw)) if raw else None
+    except ValueError:
+        return None
 
 
 def principal_of(request) -> Principal | None:

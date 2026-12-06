@@ -121,3 +121,19 @@ def test_hold_on_unknown_junction_is_a_404(client, bearer):
         client.put(f"/api/junctions/{uuid.uuid4()}/queue-hold", {}, format="json", **bearer("OPERATOR")).status_code
         == 404
     )
+
+
+# ------------------------------------------------------------------------------- caller-chosen request ids
+@pytest.mark.parametrize("request_id", ["trace-123", "abcdefgh-not-a-uuid"])
+def test_a_trace_id_that_is_not_a_uuid_does_not_break_audited_changes(client, bearer, junction, request_id):
+    """X-Request-ID is echoed back for tracing, but the audit column is a UUID: a harmless trace id must not turn into a 400."""
+    r = client.patch(url(junction), {"name": "Gate 2"}, format="json", HTTP_X_REQUEST_ID=request_id, **bearer("ADMIN"))
+    assert r.status_code == 200, r.content
+    assert r.headers["X-Request-ID"] == request_id
+    assert AuditLog.objects.get(junction=junction, event_type="JUNCTION_UPDATED").correlation_id is None
+
+
+def test_a_uuid_request_id_is_kept_as_the_correlation_id(client, bearer, junction):
+    rid = str(uuid.uuid4())
+    client.patch(url(junction), {"name": "Gate 3"}, format="json", HTTP_X_REQUEST_ID=rid, **bearer("ADMIN"))
+    assert str(AuditLog.objects.get(junction=junction, event_type="JUNCTION_UPDATED").correlation_id) == rid

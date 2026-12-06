@@ -7,7 +7,7 @@ from app.shared import validators
 from app.shared.apis import BaseApi
 from app.shared.docs import errors, ok
 from app.shared.exceptions import ValidationFailed
-from app.shared.permissions import principal_of
+from app.shared.permissions import correlation_of, principal_of
 from app.shared.serializers import StrictInputSerializer, StrictIntegerField
 
 from .serializers_out import CommandResultOut
@@ -97,7 +97,7 @@ class JunctionCommandApi(BaseApi):
             direction=v.get("direction"),
             ttl_seconds=v.get("ttl_seconds"),
             idempotency_key=key,
-            correlation_id=getattr(request._request, "request_id", None),
+            correlation_id=correlation_of(request),
         )
         return self.respond(
             body, message="Command accepted." if status_code == 202 else "No change needed.", status_code=status_code

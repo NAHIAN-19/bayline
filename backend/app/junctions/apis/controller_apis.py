@@ -5,7 +5,7 @@ from app.junctions import services
 from app.junctions.domain.types import AckResult, Signal
 from app.shared.apis import BaseApi
 from app.shared.docs import errors, ok
-from app.shared.permissions import principal_of
+from app.shared.permissions import correlation_of, principal_of
 from app.shared.serializers import StrictInputSerializer, StrictIntegerField
 
 from .serializers_out import AckResultOut
@@ -74,7 +74,7 @@ class ControllerAckApi(BaseApi):
             command_id=v["command_id"],
             result=v["result"],
             reported_signals=v.get("reported_signals"),
-            correlation_id=getattr(request._request, "request_id", None),
+            correlation_id=correlation_of(request),
         )
         return self.respond(
             body, message="Late acknowledgement recorded." if body["late"] else "Acknowledgement applied."
