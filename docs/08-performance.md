@@ -25,16 +25,20 @@ Do not micro-optimize before measuring; do respect the budgets below.
 - The ticker holds one DB connection permanently and sleeps adaptively (about 250 ms when something is due soon, up to 2 s when no
   deadlines exist), so it costs almost nothing when idle.
 
-## Query budgets (enforced by `assertNumQueries`; JWT auth costs 0 queries)
-| Endpoint | Max queries | Notes |
-|---|---|---|
-| `POST /api/telemetry/events` | 6 | dup check (1), lock (1: `select_for_update(no_key=True, of=("self",))` joined with the junction config via `select_related`, so direction validation costs no extra query), track upsert (1), queue summary (1), state update (1), audit insert (1); extras only on emergency/transition |
-| `GET /api/junctions/{id}` | 3 | junction + state (one join), queue summary, pending command (or fold into the join); the lazy tick adds queries only when a deadline is overdue |
-| `GET /api/junctions` | 2 | |
-| `GET /api/junctions/{id}/history` | 2 | junction existence (404) + one keyset page, `.values()`, no relations |
-| `POST .../commands` | 7 | |
-| `POST /api/controller/ack` | 6 | |
-| `POST /api/auth/login` | 3 + hash | |
+## Query budgets (enforced by `app/junctions/tests/test_query_budgets.py`; JWT auth costs 0 queries)
+Counted on committed rows, excluding the `BEGIN`/`COMMIT` bookkeeping statements. "Measured" is what the code does today; the
+test asserts the budget, so a regression fails the build. Separate tests prove the counts do **not** grow with the data (no N+1).
+
+| Endpoint | Budget | Measured | Where the queries go |
+|---|---|---|---|
+| `POST /api/telemetry/events` | 7 | 7 | lock + junction config (1, one join), duplicate check (1), existing track (1), track insert/update (1), queue summary (1), state update (1), audit insert (1). The engine needs the previous track to judge staleness, so this is a read plus a write, not a single upsert (the first draft of this table said 6). |
+| `POST /api/telemetry/events` (duplicate) | 3 | 2 | lock, duplicate check; nothing is written |
+| `GET /api/junctions/{id}` | 3 | 2 | junction + state (one join), queue summary. The pending command lives on the state row, so it costs nothing. The lazy tick adds queries only when a deadline is overdue |
+| `GET /api/junctions` | 2 | 1 | one join, capped at 100 rows |
+| `GET /api/junctions/{id}/history` | 2 | 2 | junction existence (404) + one keyset page, `.values()`, no relations |
+| `POST .../commands` | 7 | 7 | lock, queue summary, outbox insert, state update, audit insert, operator-command insert + response update |
+| `POST /api/controller/ack` | 6 | 6 | lock, command ownership check (IDOR guard), queue summary, command resolve, state update, audit insert |
+| `POST /api/auth/login` | 3 + hash | see test | user lookup, last_login, refresh bookkeeping |
 
 ## Database performance
 Indexes and constraints are specified in `05-data-model.md` and each maps to a query. Partial indexes keep hot sets small
