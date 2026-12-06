@@ -35,3 +35,7 @@ from .apps import *  # noqa: E402,F401,F403
 from .database import *  # noqa: E402,F401,F403
 from .logging import *  # noqa: E402,F401,F403
 from .third_party import *  # noqa: E402,F401,F403
+AUTH_USER_MODEL = "accounts.User"
+
+# User.email uniqueness is enforced by a functional UNIQUE(lower(email)) constraint, which Django's check cannot see.
+SILENCED_SYSTEM_CHECKS = ["auth.E003"]

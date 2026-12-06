@@ -8,6 +8,7 @@ INSTALLED_APPS = [
     "corsheaders",
     "django_filters",
     "drf_spectacular",
+    "rest_framework_simplejwt.token_blacklist",
     "app.shared",
     "app.accounts",
     "app.junctions",
