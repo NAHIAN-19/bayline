@@ -1,68 +1,83 @@
-# 09. Frontend low-level design (Next.js operator console)
+# 09. Frontend low-level design (Vite + React operator console)
 
-Follow `docs/rules/frontend-rules.md` (as amended by `overrides.md`). A responsive web app, not a mobile app.
+Follow `docs/rules/frontend-rules.md` (as amended by `overrides.md`). A responsive web app, not a mobile app. ADR-016 records why this
+is a Vite single-page app with React Router and not Next.js: the console is a client-rendered tool behind a login, so server rendering adds nothing.
 
 ## Stack (approved dependencies; nothing else without asking)
-Next.js (App Router) + TypeScript (strict) + Tailwind CSS + shadcn/ui primitives (Radix Dialog/Select/Tabs, copied in, only
-what is used) + `@tanstack/react-query` (server state) + `zod` (parse every API response at the boundary) +
-`react-hook-form` with `@hookform/resolvers` (forms) + `lucide-react` + `sonner` (toasts). Tests: `vitest`, `@testing-library/react`.
-No Redux/Zustand: server state lives in React Query, UI state stays local. The console is a client-rendered route behind login; SSR adds nothing here.
+Runtime: React 19, React Router, `@tanstack/react-query` (server state), `zod` (every API response is parsed at the boundary),
+`react-hook-form` with `@hookform/resolvers`, Tailwind CSS 4, Radix Dialog and Tabs, `lucide-react`, `sonner`.
+Build and test tooling (not shipped to users): Vite, TypeScript (strict, pinned to 6.0.x because typescript-eslint does not support 7 yet),
+ESLint with the strict `react-hooks` rules, Vitest with jsdom, `@testing-library/react`.
+All versions are pinned exactly in `package.json`. No Redux or Zustand: server state lives in React Query, UI state stays local.
+Node: 22.22 or newer, or 24 (the toolchain's own engine ranges); developed on 24.
 
 ## Structure
 ```
-frontend/
-  app/
-    layout.tsx  globals.css
-    login/page.tsx
-    page.tsx                         # the console (client component shell, skeleton first)
-    session/login|refresh|logout/route.ts   # BFF-lite: sets/clears the HttpOnly refresh cookie, proxies to the backend
-  components/
-    console/  IntersectionView  SignalLight  QueuePanel  ModeBadge  ControllerStatus  AlertList
-              ControlPanel  StressTestButton  AuditTable  AuditFilters  JunctionSwitcher  CreateJunctionDialog
-    ui/       (shadcn primitives actually used)
-    ErrorBanner  Skeletons
-  lib/
-    api.ts            # fetch wrapper: base URL, bearer, refresh-once-on-401, error mapping to {code,message}
-    schemas.ts        # zod schemas = the contract from docs/06
-    stream.ts         # useJunctionStream hook (WS + polling fallback)
-    queries.ts        # React Query hooks (junction, junctions, history, commands)
-  tests/
+frontend/src/
+  api/         client.ts (fetch wrapper)  session.ts (token in memory)  errors.ts  schemas.ts (zod = docs/06)
+               endpoints.ts (one function per endpoint)  connectivity.ts (backend reachability store)
+  auth/        AuthProvider (silent refresh on load)  RequireAuth  LoginPage  roles.ts
+  realtime/    JunctionStream.ts (framework-free socket class)  useJunctionStream.ts (hook)
+               snapshotStore.ts (pure version reducer, countdown helper)
+  features/
+    dashboard/   IntersectionView (SVG)  SignalLight  SignalsTable (desired vs actual)  StatusPanel  QueuePanel
+                 AlertsPanel  LiveAnnouncer (aria-live)  StreamBadge
+    control/     ControlPanel (manual green, return to automatic)
+    simulation/  TelemetrySim  ControllerSim (ACK, NACK, OFFLINE, delayed, divergent)  StressTest
+    audit/       filters, keyset pagination, live prepend with dedupe
+    junctions/   JunctionSwitcher (stores only the id)  CreateJunctionDialog (ADMIN)
+  components/  AppShell  ErrorBanner  ErrorBoundary  ui/ (small Radix-based primitives)
+  lib/         errors.ts (code to plain English)  retry.ts (same-key retry)  useGuardedMutation.ts  topology.ts  time.ts
 ```
-Keep it minimal: do not create a component or helper until a second use or a clear responsibility split exists.
+The Audit log is a tab on the dashboard so that it shares the single WebSocket; `/history` redirects to `/?tab=audit`.
 
 ## Data flow and realtime (ADR-006)
-- `useJunctionStream(id)`: gets a ticket (`/api/auth/ws-ticket`), opens `wss://.../ws/junctions/{id}/?ticket=`. On `snapshot` it
-  writes into the React Query cache for `["junction", id]` ONLY if `version` is greater than the cached one. On `audit` it prepends to the
-  first history page when filters match. On close: reconnect with exponential backoff + jitter (cap 15 s), and poll `GET /api/junctions/{id}`
-  every 2 s while disconnected. Show a "Live / Reconnecting / Polling" badge. Always refetch once on reconnect.
-- Renders are coalesced to one update per animation frame. Derive values (e.g. "mismatch") from the snapshot instead of storing them.
+- `JunctionStream` gets a ticket (`POST /api/auth/ws-ticket`) and opens `/ws/junctions/{id}/?ticket=`. A `snapshot` frame replaces the cached
+  snapshot only if its `version` is greater (the pure reducer in `snapshotStore.ts`). An `audit` frame is prepended to the history list if it
+  matches the filters, de-duplicated by id. `heartbeat` frames feed a 35 s dead-stream watchdog.
+- On close: reconnect with exponential backoff and jitter (cap 15 s) and poll `GET /api/junctions/{id}` every 2 s while disconnected.
+  One refetch on reconnect. Close codes 4401 (bad ticket: fetch one fresh ticket, once), 4404 and 4429 are handled explicitly.
+  A badge shows Live, Reconnecting or Polling.
+- The phase countdown is computed from the server's `next_wakeup_at` and `server_time`, never from the browser clock (tested under a deliberately wrong clock).
+- Not implemented: coalescing renders to one per animation frame. Snapshots arrive infrequently, so it was left out (YAGNI).
 
 ## Screens and requirements (maps to the assessment)
-1. **Live intersection and telemetry view**: `IntersectionView` (SVG) draws the approaches from `config.phase_groups`
-   (not hardcoded to 4); each approach shows `desired` vs `actual` signal side by side, queue count and oldest wait; badges for mode
-   (AUTOMATIC/MANUAL/EMERGENCY/DEGRADED/FAIL_SAFE), controller status, phase countdown (from `next_wakeup_at` and `server_time`), and an `AlertList`
-   (mismatch, ack overdue, offline, degraded, fail-safe).
-2. **Control and simulation panel**: arrive/clear vehicle by direction and type (generates unique `event_id` and increasing per-vehicle
-   `sequence_no`), EMERGENCY arrival, manual green request (direction + ttl), return to automatic, controller ACK/NACK/OFFLINE/Delayed-ACK
-   (delayed = wait `ack_timeout + 1 s` client-side, then send) and an ACK with divergent `reported_signals`. **Concurrent Stress Test** button:
-   fires 5 requests at once with `Promise.all`: TRUCK arrival, EMERGENCY arrival, MANUAL_GREEN_REQUEST, FORKLIFT arrival, and a DUPLICATE of the
-   first event. It then shows a small results table (HTTP status, `outcome`/`code` per request) so evaluators can see idempotency and arbitration.
-3. **Audit and event history**: `AuditTable` with filters (event type multi-select, direction, mode, date range), keyset "Load more", live
-   append from the stream. Filtering is server-side through the query string.
-4. **Junction management and errors**: `JunctionSwitcher`; `CreateJunctionDialog` (code, name, groups/directions editor with the same validation
-   rules as the API, timings, controller mode). Loading skeletons everywhere; buttons disabled with a visible reason during transitions or while
-   a request is in flight (pending chip until the stream confirms); `ErrorBanner` for backend offline (network error), 401 (re-login), 409 with
-   the error code explained in plain words, 429/503 with retry-after.
+1. **Live intersection and telemetry view**: SVG drawn from `config.phase_groups` (any number of groups and arms, interleaved round-robin
+   around the circle). Each direction shows desired and actual signal, queue count and oldest wait. Badges for mode, controller status and
+   countdown; alerts for mismatch, ack overdue, offline, degraded and FAIL_SAFE (with a full-width banner). A text table sits beside the SVG.
+2. **Control and simulation panel**: arrive and clear a vehicle (unique `event_id`, increasing `sequence_no`), EMERGENCY arrival, manual green
+   request with ttl, return to automatic, controller ACK, NACK, OFFLINE, delayed ACK and divergent `reported_signals`. The **Concurrent Stress
+   Test** fires 5 requests at once (TRUCK arrival, EMERGENCY arrival, MANUAL_GREEN_REQUEST, FORKLIFT arrival and a DUPLICATE of the first) and
+   shows a table of HTTP status and outcome per request.
+3. **Audit and event history**: filters (event type, direction, mode, date range), keyset "Load more", live prepend.
+4. **Junction management and errors**: `JunctionSwitcher`; `CreateJunctionDialog` (ADMIN only, dynamic groups, server field errors shown on
+   the fields). Buttons are disabled with a reason while a request is in flight. `ErrorBanner` for an unreachable backend (network error,
+   502, 503, 504; clears on recovery), 401 (single refresh then re-login), 409 with the error code explained in plain words, 429 with a
+   Retry-After countdown. A retry of a command reuses the same `Idempotency-Key`. The request id is shown only for unexpected errors,
+   and unknown error shapes are never echoed to the user.
 
 ## UX, accessibility, motion
-Mobile-first responsive grid; consistent spacing scale; clear hierarchy (intersection is the hero, panels secondary). Signals never rely on color
-alone (text label + shape). Keyboard operable; visible focus; `aria-live="polite"` region announces mode and phase changes; semantic buttons/forms/labels.
-Motion: only `transform`/`opacity`, <= 200 ms, respects `prefers-reduced-motion`. No layout-triggering animation.
+Responsive layout, the intersection is the hero. Signals never rely on colour alone (colour, shape and letter). Keyboard operable, visible
+focus, labelled controls, an `aria-live="polite"` region announces mode and phase changes. `prefers-reduced-motion` is respected.
 
 ## Security (frontend)
-Access token in memory only; refresh in HttpOnly cookie via `/session/*`. No secrets in client code (only `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL`).
-Never `dangerouslySetInnerHTML`. CSP and security headers in `next.config`. Validate forms with zod; the server remains the authority.
+- The access token lives in module memory only (`api/session.ts`). The refresh token is an HttpOnly, SameSite=Strict cookie scoped to `/api/auth`,
+  set by the backend. On load, `AuthProvider` does one silent refresh (single-flight, so React StrictMode cannot burn the single-use token).
+  Concurrent 401s share one refresh.
+- The only thing in `localStorage` is the selected junction id.
+- No secrets in client code: only `VITE_API_URL` and `VITE_WS_URL`, both optional. Never `dangerouslySetInnerHTML`.
+- Same-origin API: Vite's dev proxy in development, a Vercel rewrite of `/api/*` to Render in production (`vercel.json`; replace the
+  placeholder host). Vercel rewrites do not proxy WebSockets, so production sets `VITE_WS_URL=wss://<render-host>`. The ticket travels in the
+  query string, which is why a cross-origin socket works and the SameSite cookie is unaffected.
+- Forms validate with zod; the server remains the authority.
 
-## Tests
-Unit: version guard (older snapshot ignored), stream reconnect/backoff and polling fallback, `api.ts` refresh-once, zod schema parsing of the sample snapshot.
-Component: ControlPanel disables buttons while pending; ErrorBanner variants.
+## Tests (Vitest, 134 tests in 15 files)
+API client (envelope, error mapping, 401 then refresh then retry, three concurrent 401s cause one refresh, refresh failure clears the session,
+network error, Retry-After). Snapshot reducer and countdown. Stream hook with a fake WebSocket and fake timers (reconnect, backoff, polling
+fallback, version guard, 4401/4404/4429, unmount cleanup). Three-group intersection and arm geometry. Control panel (same-key retry, 409 messages,
+in-flight disabling, 429 cooldown, role gating). Error banner. Login, session restore, create-junction schema and dialog, audit pagination and
+filters, the simulation components, the stress scenario.
+
+## Known limits
+The console has been checked by tests, lint, type checking and a build, and its response and WebSocket contracts were verified against
+the running backend. It has not been inspected visually in a browser: SVG label overlap at 8 or more arms is checked for geometry only.
