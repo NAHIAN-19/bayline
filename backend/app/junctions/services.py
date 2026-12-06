@@ -11,7 +11,7 @@ import functools
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from django.db import IntegrityError, OperationalError, transaction
 from django.utils import timezone
@@ -104,7 +104,9 @@ def lock_junction(junction_id, *, skip_locked: bool = False) -> Locked | None:
 
 
 def queues_for(lk: Locked, now: datetime):
-    return build_queues(lk.config, selectors.queue_rows(lk.junction.pk, now))
+    return build_queues(
+        lk.config, selectors.queue_rows(lk.junction.pk, selectors.presence_cutoff(lk.junction, lk.row, now))
+    )
 
 
 @dataclass(frozen=True)
@@ -258,6 +260,7 @@ _TIMING_KEYS = (
     "max_green_seconds",
     "ack_timeout_seconds",
     "recall_seconds",
+    "presence_max_seconds",
 )
 
 
@@ -301,6 +304,91 @@ def junction_create(
     except IntegrityError:
         raise ValidationFailed(fields={"code": ["A junction with this code already exists."]}) from None
     return selectors.snapshot_build(junction, JunctionState.objects.get(pk=junction.pk), [], now)
+
+
+@busy_on_lock_timeout
+def junction_update(
+    *, actor: Principal, junction_id, payload: dict, correlation_id: str | None, now: datetime | None = None
+) -> dict:
+    """ADMIN tuning of an existing junction: name, timings, controller mode. The topology (phase groups, directions) is NOT
+    editable: re-wiring a live junction is a new junction. The clearance minimums are enforced here and by CHECK constraints."""
+    now = now or timezone.now()
+    timings = payload.get("timings") or {}
+    changes = {k: timings[k] for k in _TIMING_KEYS if k in timings}
+    for k in ("name", "controller_mode"):
+        if k in payload:
+            changes[k] = payload[k]
+    with transaction.atomic():
+        lk = lock_junction(junction_id)
+        if lk is None:
+            raise NotFound("Junction not found.")
+        merged_min = changes.get("min_green_seconds", lk.junction.min_green_seconds)
+        merged_max = changes.get("max_green_seconds", lk.junction.max_green_seconds)
+        if merged_max <= merged_min:
+            raise ValidationFailed(fields={"timings": ["max_green_seconds must be greater than min_green_seconds."]})
+        before = {k: getattr(lk.junction, k) for k in changes}
+        diff = {k: {"from": before[k], "to": v} for k, v in changes.items() if before[k] != v}
+        if not diff:
+            return selectors.junction_snapshot_get(lk.junction.pk, now)
+        Junction.objects.filter(pk=lk.junction.pk).update(**changes, updated_at=now)
+        apply_result(
+            lk,
+            StepResult(lk.state, (), None),
+            now=now,
+            actor=actor,
+            correlation_id=correlation_id,
+            audit=[AuditSpec(AuditEvent.JUNCTION_UPDATED, None, {"changes": diff})],
+            force_bump=True,
+        )
+        return selectors.junction_snapshot_get(lk.junction.pk, now)
+
+
+@busy_on_lock_timeout
+def junction_queue_hold_set(
+    *, actor: Principal, junction_id, ttl_seconds: int, correlation_id: str | None, now: datetime | None = None
+) -> dict:
+    """Operator says "the detectors are right, keep the queues" (accident, roadworks). Pauses the ghost sweep until it ends.
+    It never touches signals, so it does not go through the engine; it still takes the junction lock, bumps the version so
+    open consoles update, and is audited."""
+    now = now or timezone.now()
+    until = now + timedelta(seconds=ttl_seconds)
+    spec = AuditSpec(AuditEvent.QUEUE_HOLD_SET, None, {"ttl_seconds": ttl_seconds, "until": until.isoformat()})
+    return _queue_hold_write(junction_id, until, spec, actor=actor, correlation_id=correlation_id, now=now)
+
+
+@busy_on_lock_timeout
+def junction_queue_hold_release(
+    *, actor: Principal, junction_id, correlation_id: str | None, now: datetime | None = None
+) -> dict:
+    """End a hold now. Everyone then gets a fresh window rather than being written off at once (domain/presence.py)."""
+    now = now or timezone.now()
+    spec = AuditSpec(AuditEvent.QUEUE_HOLD_RELEASED, None, {})
+    return _queue_hold_write(
+        junction_id, now, spec, actor=actor, correlation_id=correlation_id, now=now, only_if_active=True
+    )
+
+
+def _queue_hold_write(junction_id, until, spec, *, actor, correlation_id, now, only_if_active=False) -> dict:
+    with transaction.atomic():
+        lk = lock_junction(junction_id)
+        if lk is None:
+            raise NotFound("Junction not found.")
+        held = lk.row.queue_hold_until is not None and lk.row.queue_hold_until > now
+        if only_if_active and not held:
+            return selectors.junction_snapshot_get(
+                lk.junction.pk, now
+            )  # nothing to release: idempotent, no audit noise
+        JunctionState.objects.filter(pk=lk.junction.pk).update(queue_hold_until=until)
+        apply_result(
+            lk,
+            StepResult(lk.state, (), None),
+            now=now,
+            actor=actor,
+            correlation_id=correlation_id,
+            audit=[spec],
+            force_bump=True,
+        )
+        return selectors.junction_snapshot_get(lk.junction.pk, now)
 
 
 def junction_snapshot(*, junction_id, now: datetime | None = None) -> dict:

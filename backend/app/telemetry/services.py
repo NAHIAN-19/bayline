@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from django.db import IntegrityError, transaction
+from django.db.models import Min
 from django.utils import timezone
 
 from app.audit.models import AuditLog
@@ -15,6 +16,7 @@ from app.junctions.domain.telemetry import apply_vehicle_event
 from app.junctions.domain.topology import all_directions
 from app.junctions.domain.types import AuditEvent, EventKind, TelemetryOutcome, VehicleType
 from app.junctions.domain.types import VehicleTrack as DomainTrack
+from app.junctions.models import JunctionState
 from app.junctions.services import AuditSpec, apply_result, busy_on_lock_timeout, lock_junction, queues_for
 from app.shared.exceptions import Conflict, NotFound, ValidationFailed
 from app.shared.permissions import Principal
@@ -143,20 +145,31 @@ def telemetry_event_ingest(
 
 def telemetry_expire_stale(*, now: datetime | None = None, junction_limit: int = 20, vehicle_limit: int = 200) -> int:
     """Ghost vehicles: a CLEARED that never arrived (stuck/occluded sensor) must not hold a queue forever. They are already
-    excluded from scheduling by the presence cutoff; this makes the database agree and leaves a visible audit trail."""
+    excluded from scheduling by the presence cutoff; this makes the database agree and leaves a visible audit trail.
+    The policy (per-junction limit, paused outside AUTOMATIC and during an operator hold) is `domain/presence.py`."""
     now = now or timezone.now()
-    cutoff = selectors.presence_cutoff(now)
-    stale_junctions = list(
-        VehicleTrack.objects.filter(present=True, arrived_at__lt=cutoff)
+    oldest = dict(
+        VehicleTrack.objects.filter(present=True)
         .order_by()
-        .values_list("junction_id", flat=True)
-        .distinct()[:junction_limit]
+        .values("junction_id")
+        .annotate(oldest=Min("arrived_at"))
+        .values_list("junction_id", "oldest")
     )
+    # Cheap unlocked pre-check: only junctions that really have something past their own cutoff are locked and touched.
+    due = []
+    for state in JunctionState.objects.select_related("junction").filter(pk__in=list(oldest)):
+        cutoff = selectors.presence_cutoff(state.junction, state, now)
+        first = oldest[state.pk]
+        if cutoff is not None and first is not None and first < cutoff:
+            due.append(state.pk)
     expired = 0
-    for jid in stale_junctions:
+    for jid in due[:junction_limit]:
         with transaction.atomic():
             lk = lock_junction(jid, skip_locked=True)
             if lk is None:
+                continue
+            cutoff = selectors.presence_cutoff(lk.junction, lk.row, now)  # re-read under the lock
+            if cutoff is None:
                 continue
             tracks = list(
                 VehicleTrack.objects.select_for_update().filter(junction_id=jid, present=True, arrived_at__lt=cutoff)[

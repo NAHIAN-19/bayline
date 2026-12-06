@@ -589,6 +589,75 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
+    patch:
+      operationId: junctions_update
+      description: 'ADMIN only. Change the name, timings or controller mode. Only
+        the fields you send change, and nothing happens (no audit entry, no push)
+        if the values are the same. The phase groups and directions cannot be edited:
+        re-wiring a live junction is a new junction. The clearance minimums (`yellow_seconds
+        >= 5`, `all_red_seconds >= 2`) apply here too. Every change is audited as
+        `JUNCTION_UPDATED` with the old and new values.'
+      summary: Tune a junction
+      parameters:
+      - in: path
+        name: junction_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - Junctions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedJunctionDetailUpdateInputRequest'
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JunctionUpdatedEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
   /api/junctions/{junction_id}/commands:
     post:
       operationId: junctions_commands_create
@@ -741,6 +810,9 @@ paths:
             - FAIL_SAFE_ENTERED
             - RECOVERY_RESUMED
             - JUNCTION_CREATED
+            - JUNCTION_UPDATED
+            - QUEUE_HOLD_SET
+            - QUEUE_HOLD_RELEASED
         description: Repeatable, e.g. `?event_type=PHASE_CHANGED&event_type=MODE_CHANGED`.
         explode: true
       - in: query
@@ -812,6 +884,129 @@ paths:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
         '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/junctions/{junction_id}/queue-hold:
+    put:
+      operationId: junctions_queue_hold_set
+      description: Use when vehicles are really stuck (accident, roadworks) and you
+        want their queue kept. While the hold lasts, vehicles that have been present
+        for a long time are not written off as sensor ghosts. It ends by itself after
+        `ttl_seconds`, or sooner with DELETE; after it ends everyone gets a fresh
+        expiry window. It never changes a signal. Audited as `QUEUE_HOLD_SET`.
+      summary: Pause ghost-vehicle expiry (incident hold)
+      parameters:
+      - in: path
+        name: junction_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - Commands
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JunctionQueueHoldHoldInputRequest'
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueHoldSetEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+    delete:
+      operationId: junctions_queue_hold_release
+      description: Ends the hold now (a no-op if none is active). Vehicles get a fresh
+        expiry window. Audited as `QUEUE_HOLD_RELEASED`.
+      summary: End an incident hold
+      parameters:
+      - in: path
+        name: junction_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - Commands
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueHoldReleasedEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '503':
           content:
             application/json:
               schema:
@@ -976,13 +1171,14 @@ components:
           allOf:
           - $ref: '#/components/schemas/CodeEnum'
           description: |-
-            DESIRED_ACTUAL_MISMATCH: the controller confirmed something other than what was commanded. ACK_OVERDUE: a command is past its deadline.
+            DESIRED_ACTUAL_MISMATCH: the controller confirmed something other than what was commanded. ACK_OVERDUE: a command is past its deadline. QUEUE_HOLD: an operator paused ghost-vehicle expiry (`since` is when it ends).
 
             * `FAIL_SAFE` - FAIL_SAFE
             * `DEGRADED` - DEGRADED
             * `CONTROLLER_OFFLINE` - CONTROLLER_OFFLINE
             * `ACK_OVERDUE` - ACK_OVERDUE
             * `DESIRED_ACTUAL_MISMATCH` - DESIRED_ACTUAL_MISMATCH
+            * `QUEUE_HOLD` - QUEUE_HOLD
         since:
           type: string
           format: date-time
@@ -1039,6 +1235,7 @@ components:
       - CONTROLLER_OFFLINE
       - ACK_OVERDUE
       - DESIRED_ACTUAL_MISMATCH
+      - QUEUE_HOLD
       type: string
       description: |-
         * `FAIL_SAFE` - FAIL_SAFE
@@ -1046,6 +1243,7 @@ components:
         * `CONTROLLER_OFFLINE` - CONTROLLER_OFFLINE
         * `ACK_OVERDUE` - ACK_OVERDUE
         * `DESIRED_ACTUAL_MISMATCH` - DESIRED_ACTUAL_MISMATCH
+        * `QUEUE_HOLD` - QUEUE_HOLD
     CommandAcceptedEnvelope:
       type: object
       properties:
@@ -1325,6 +1523,30 @@ components:
       - mode
       - name
       - updated_at
+    JunctionQueueHoldHoldInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        ttl_seconds:
+          type: integer
+          maximum: 14400
+          minimum: 60
+          default: 1800
+          description: 60-14400 s (default 1800).
+    JunctionUpdatedEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/SnapshotOut'
+      required:
+      - data
+      - message
     JunctionsCreateInputRequest:
       type: object
       description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
@@ -1450,6 +1672,19 @@ components:
         * `EMERGENCY` - EMERGENCY
         * `DEGRADED` - DEGRADED
         * `FAIL_SAFE` - FAIL_SAFE
+    PatchedJunctionDetailUpdateInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        timings:
+          $ref: '#/components/schemas/TimingsInputRequest'
+        controller_mode:
+          $ref: '#/components/schemas/ControllerModeEnum'
     PendingCommandOut:
       type: object
       properties:
@@ -1511,6 +1746,32 @@ components:
       required:
       - directions
       - name
+    QueueHoldReleasedEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/SnapshotOut'
+      required:
+      - data
+      - message
+    QueueHoldSetEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/SnapshotOut'
+      required:
+      - data
+      - message
     QueueOut:
       type: object
       properties:
@@ -1711,6 +1972,12 @@ components:
         degraded_reason:
           type: string
           nullable: true
+        queue_hold_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: While set and in the future, ghost-vehicle expiry is paused
+            (operator incident hold).
         alerts:
           type: array
           items:
@@ -1729,6 +1996,7 @@ components:
       - pending_command
       - phase
       - phase_started_at
+      - queue_hold_until
       - target_group
       - version
     TelemetryCreatedEnvelope:
@@ -1921,6 +2189,14 @@ components:
           maximum: 3600
           minimum: 0
           description: 0 disables the sensor-failure fallback rotation.
+        presence_max_seconds:
+          type: integer
+          maximum: 86400
+          minimum: 0
+          description: A vehicle reported present for longer than this while the junction
+            runs AUTOMATIC is treated as a sensor ghost and dropped from the queue.
+            0 never expires; otherwise 60-86400 (default 1800). Operators can pause
+            the sweep during an incident with `PUT /api/junctions/{id}/queue-hold`.
     TimingsOut:
       type: object
       properties:
@@ -1941,11 +2217,16 @@ components:
           type: integer
           description: 'Sensor-failure fallback: rotate after this long with nothing
             detected elsewhere. 0 = off.'
+        presence_max_seconds:
+          type: integer
+          description: A vehicle present longer than this while AUTOMATIC is a sensor
+            ghost and is dropped. 0 = never.
       required:
       - ack_timeout_seconds
       - all_red_seconds
       - max_green_seconds
       - min_green_seconds
+      - presence_max_seconds
       - recall_seconds
       - yellow_seconds
     TokenOutput:

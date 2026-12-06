@@ -123,16 +123,23 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
   design must be revisited.
 
 ## ADR-017: Sensor-failure fallbacks (recall rotation, ghost-vehicle expiry)
-- Status: ACCEPTED (2026-12-06, author delegated "choose the best course of action in a real-life scenario").
+- Status: ACCEPTED (2026-12-06, author delegated "choose the best course of action in a real-life scenario"). Amended 2026-12-06 (see below).
 - Context: a safety system must stay safe and useful when its inputs are wrong, not only when its inputs are good. The assessment asks
   for degraded modes for the controller; nothing covered sensors. Two realistic faults: all detectors silent, and one detector stuck
   "occupied".
 - Decision: (1) `Junction.recall_seconds` (default 120, 0 disables): a GREEN with nothing waiting elsewhere for that long rotates to
-  the next group in config order through the normal clearance. (2) `VEHICLE_PRESENCE_MAX_SECONDS` (default 900): a vehicle present longer
-  than this is a ghost; the scheduler ignores it at once (selector cutoff) and the ticker expires and audits it (`VEHICLE_EXPIRED`).
-  (3) Existing guards stay: `max_green`, `max_wait`, emergency timeout, server-time waits.
-- Consequences: a dead sensor degrades the junction to fixed-time operation instead of freezing it. A genuinely long-queued vehicle is
-  dropped from the queue after 15 minutes; acceptable for a factory yard and tunable. New audit event type `VEHICLE_EXPIRED`.
+  the next group in config order through the normal clearance. (2) A vehicle present longer than `Junction.presence_max_seconds`
+  (default 1800, 0 = never, otherwise 60-86400, set per junction by an ADMIN) is a ghost: the scheduler ignores it at once (selector
+  cutoff) and the ticker expires and audits it (`VEHICLE_EXPIRED`). (3) Existing guards stay: `max_green`, `max_wait`, emergency timeout,
+  server-time waits.
+- Amendment (the first version wrote off real queues): a real incident (accident, roadworks, a controller outage) also keeps vehicles
+  "present" for a long time, and a flat 15-minute rule would silently erase a genuine queue. The pure rule in `domain/presence.py` now
+  says: expiry runs only while the junction is AUTOMATIC (nobody is being served in MANUAL, EMERGENCY, DEGRADED or FAIL_SAFE, so the clock
+  does not run); returning to AUTOMATIC, or an operator hold ending, gives every vehicle a fresh window; an OPERATOR can pause the sweep
+  with `PUT /api/junctions/{id}/queue-hold` (60-14400 s, ends by itself, `DELETE` ends it sooner, audited, bumps the version).
+- Consequences: a dead sensor degrades the junction to fixed-time operation instead of freezing it, and an incident or outage does not
+  erase the queue. A stuck sensor in AUTOMATIC still clears after the limit unless an operator holds. An ADMIN can raise the limit or turn it off per junction.
+  New audit event types `VEHICLE_EXPIRED`, `QUEUE_HOLD_SET`, `QUEUE_HOLD_RELEASED`, `JUNCTION_UPDATED`.
 
 ## ADR-018: Boot recovery re-sends only the safe command
 - Status: ACCEPTED (2026-12-06). Amends the recovery steps in docs/04 and ADR-005.

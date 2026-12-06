@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from django.conf import settings
 from django.db.models import Count, Min
 
 from app.audit.models import AuditLog
@@ -12,24 +11,29 @@ from app.shared.exceptions import NotFound
 from app.shared.pagination import keyset_page
 from app.telemetry.models import VehicleTrack
 
+from .domain.presence import expiry_cutoff
 from .domain.scoring import build_queues
-from .domain.types import QueueRow, VehicleType
+from .domain.types import Mode, QueueRow, VehicleType
 from .mapping import config_from_junction
 from .models import Junction, JunctionState
 
 
-def presence_cutoff(now: datetime) -> datetime:
-    """Vehicles 'present' longer than this are treated as ghosts (a CLEARED that never arrived)."""
-    return now - timedelta(seconds=settings.VEHICLE_PRESENCE_MAX_SECONDS)
-
-
-def queue_rows(junction_id, now: datetime) -> list[QueueRow]:
-    rows = (
-        VehicleTrack.objects.filter(junction_id=junction_id, present=True, arrived_at__gte=presence_cutoff(now))
-        .order_by()
-        .values("direction", "vehicle_type")
-        .annotate(n=Count("id"), oldest=Min("arrived_at"))
+def presence_cutoff(junction: Junction, s: JunctionState, now: datetime) -> datetime | None:
+    """Vehicles that arrived before this are sensor ghosts; None means nobody is (domain/presence.py has the policy)."""
+    return expiry_cutoff(
+        now,
+        mode=Mode(s.mode),
+        mode_since=s.mode_since or s.updated_at,
+        max_seconds=junction.presence_max_seconds,
+        hold_until=s.queue_hold_until,
     )
+
+
+def queue_rows(junction_id, cutoff: datetime | None) -> list[QueueRow]:
+    qs = VehicleTrack.objects.filter(junction_id=junction_id, present=True)
+    if cutoff is not None:
+        qs = qs.filter(arrived_at__gte=cutoff)
+    rows = qs.order_by().values("direction", "vehicle_type").annotate(n=Count("id"), oldest=Min("arrived_at"))
     return [QueueRow(r["direction"], VehicleType(r["vehicle_type"]), r["n"], r["oldest"]) for r in rows]
 
 
@@ -45,6 +49,8 @@ def derive_alerts(s: JunctionState, now: datetime) -> list[dict]:
         alerts.append(
             {"code": "CONTROLLER_OFFLINE", "since": entered if s.mode in ("FAIL_SAFE", "DEGRADED") else s.updated_at}
         )
+    if s.queue_hold_until is not None and s.queue_hold_until > now:
+        alerts.append({"code": "QUEUE_HOLD", "since": s.queue_hold_until})
     if s.pending_command_id is not None and s.pending_ack_deadline and now > s.pending_ack_deadline:
         alerts.append({"code": "ACK_OVERDUE", "since": s.pending_ack_deadline})
     if s.pending_command_id is None and s.desired_signals != s.actual_signals:
@@ -80,6 +86,7 @@ def snapshot_build(junction: Junction, s: JunctionState, rows: list[QueueRow], n
                 "max_green_seconds": junction.max_green_seconds,
                 "ack_timeout_seconds": junction.ack_timeout_seconds,
                 "recall_seconds": junction.recall_seconds,
+                "presence_max_seconds": junction.presence_max_seconds,
             },
             "controller_mode": junction.controller_mode,
         },
@@ -98,6 +105,7 @@ def snapshot_build(junction: Junction, s: JunctionState, rows: list[QueueRow], n
             "emergency": {"group": s.emergency_group},
             "pending_command": pending,
             "degraded_reason": s.degraded_reason,
+            "queue_hold_until": s.queue_hold_until if s.queue_hold_until and s.queue_hold_until > now else None,
             "alerts": derive_alerts(s, now),
         },
         "queues": {
@@ -118,7 +126,7 @@ def junction_snapshot_get(junction_id, now: datetime) -> dict:
         s = JunctionState.objects.select_related("junction").get(pk=junction_id, junction__is_active=True)
     except (JunctionState.DoesNotExist, ValueError):
         raise NotFound("Junction not found.") from None
-    return snapshot_build(s.junction, s, queue_rows(junction_id, now), now)
+    return snapshot_build(s.junction, s, queue_rows(junction_id, presence_cutoff(s.junction, s, now)), now)
 
 
 def junction_list() -> list[dict]:

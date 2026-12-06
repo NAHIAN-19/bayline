@@ -44,6 +44,19 @@ class TimingsInput(StrictInputSerializer):
     recall_seconds = StrictIntegerField(
         min_value=0, max_value=3600, required=False, help_text="0 disables the sensor-failure fallback rotation."
     )
+    presence_max_seconds = StrictIntegerField(
+        min_value=0,
+        max_value=86400,
+        required=False,
+        help_text="A vehicle reported present for longer than this while the junction runs AUTOMATIC is treated as a sensor "
+        "ghost and dropped from the queue. 0 never expires; otherwise 60-86400 (default 1800). Operators can pause the "
+        "sweep during an incident with `PUT /api/junctions/{id}/queue-hold`.",
+    )
+
+    def validate_presence_max_seconds(self, value):
+        if 0 < value < 60:
+            raise serializers.ValidationError("Use 0 (never) or at least 60 seconds.")
+        return value
 
 
 class JunctionsApi(BaseApi):
@@ -124,8 +137,24 @@ class JunctionsApi(BaseApi):
 
 
 class JunctionDetailApi(BaseApi):
-    required_role = "VIEWER"
-    throttle_scope = "read"
+    """GET (VIEWER) / PATCH (ADMIN) share one path, so role and throttle depend on the method."""
+
+    def initial(self, request, *args, **kwargs):
+        if request.method == "PATCH":
+            self.required_role, self.throttle_scope = "ADMIN", "junction_create"
+        else:
+            self.required_role, self.throttle_scope = "VIEWER", "read"
+        super().initial(request, *args, **kwargs)
+
+    class UpdateInput(StrictInputSerializer):
+        name = serializers.CharField(min_length=1, max_length=80, required=False)
+        timings = TimingsInput(required=False)
+        controller_mode = serializers.ChoiceField(choices=["AUTO", "MANUAL"], required=False)
+
+        def validate(self, attrs):
+            if not attrs:
+                raise serializers.ValidationError("Send at least one field to change.")
+            return attrs
 
     @extend_schema(
         tags=["Junctions"],
@@ -139,6 +168,79 @@ class JunctionDetailApi(BaseApi):
     )
     def get(self, request, junction_id):
         return self.respond(services.junction_snapshot(junction_id=junction_id))
+
+    @extend_schema(
+        tags=["Junctions"],
+        operation_id="junctions_update",
+        summary="Tune a junction",
+        description="ADMIN only. Change the name, timings or controller mode. Only the fields you send change, and nothing happens "
+        "(no audit entry, no push) if the values are the same. The phase groups and directions cannot be edited: re-wiring a "
+        "live junction is a new junction. The clearance minimums (`yellow_seconds >= 5`, `all_red_seconds >= 2`) apply here too. "
+        "Every change is audited as `JUNCTION_UPDATED` with the old and new values.",
+        request=UpdateInput,
+        responses={200: ok(SnapshotOut, "JunctionUpdatedEnvelope"), **errors(400, 401, 403, 404, 429, 503)},
+    )
+    def patch(self, request, junction_id):
+        data = self.UpdateInput(data=request.data)
+        data.is_valid(raise_exception=True)
+        snapshot = services.junction_update(
+            actor=principal_of(request),
+            junction_id=junction_id,
+            payload=data.validated_data,
+            correlation_id=getattr(request._request, "request_id", None),
+        )
+        return self.respond(snapshot, message="Junction updated.")
+
+
+class JunctionQueueHoldApi(BaseApi):
+    """PUT starts a hold, DELETE ends it. OPERATOR, because the operator on shift is who sees the accident."""
+
+    required_role = "OPERATOR"
+    throttle_scope = "command"
+
+    class HoldInput(StrictInputSerializer):
+        ttl_seconds = StrictIntegerField(
+            min_value=60, max_value=14400, required=False, default=1800, help_text="60-14400 s (default 1800)."
+        )
+
+    @extend_schema(
+        tags=["Commands"],
+        operation_id="junctions_queue_hold_set",
+        summary="Pause ghost-vehicle expiry (incident hold)",
+        description="Use when vehicles are really stuck (accident, roadworks) and you want their queue kept. While the hold "
+        "lasts, vehicles that have been present for a long time are not written off as sensor ghosts. It ends by itself after "
+        "`ttl_seconds`, or sooner with DELETE; after it ends everyone gets a fresh expiry window. It never changes a signal. "
+        "Audited as `QUEUE_HOLD_SET`.",
+        request=HoldInput,
+        responses={200: ok(SnapshotOut, "QueueHoldSetEnvelope"), **errors(400, 401, 403, 404, 429, 503)},
+    )
+    def put(self, request, junction_id):
+        data = self.HoldInput(data=request.data or {})
+        data.is_valid(raise_exception=True)
+        snapshot = services.junction_queue_hold_set(
+            actor=principal_of(request),
+            junction_id=junction_id,
+            ttl_seconds=data.validated_data["ttl_seconds"],
+            correlation_id=getattr(request._request, "request_id", None),
+        )
+        return self.respond(snapshot, message="Queue hold started.")
+
+    @extend_schema(
+        tags=["Commands"],
+        operation_id="junctions_queue_hold_release",
+        summary="End an incident hold",
+        description="Ends the hold now (a no-op if none is active). Vehicles get a fresh expiry window. Audited as "
+        "`QUEUE_HOLD_RELEASED`.",
+        request=None,
+        responses={200: ok(SnapshotOut, "QueueHoldReleasedEnvelope"), **errors(401, 403, 404, 429, 503)},
+    )
+    def delete(self, request, junction_id):
+        snapshot = services.junction_queue_hold_release(
+            actor=principal_of(request),
+            junction_id=junction_id,
+            correlation_id=getattr(request._request, "request_id", None),
+        )
+        return self.respond(snapshot, message="Queue hold ended.")
 
 
 class HistoryQuery(StrictInputSerializer):

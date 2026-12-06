@@ -201,7 +201,7 @@ A cold start on a free hosting tier triggers this path; the demo junction then b
 - A manual request made before `min_green` is accepted but deferred so a green is never cut short.
 - FAIL_SAFE exit: only `RETURN_TO_AUTOMATIC`, and only once the controller is ONLINE and reports ALL_RED.
   `RETURN_TO_AUTOMATIC` during an emergency or DEGRADED is rejected.
-- A vehicle queued for over 15 minutes is treated as a sensor ghost. Tunable with `VEHICLE_PRESENCE_MAX_SECONDS`.
+- A vehicle present for over 30 minutes while the junction runs AUTOMATIC is treated as a sensor ghost and dropped. The limit is per junction (`presence_max_seconds`, 0 = never), it does not run during outages or incidents, and an operator can pause it (`PUT /api/junctions/{id}/queue-hold`).
 - The WebSocket ticket is a signed 30 second token (reusable inside that window), connection to the stream is read-only, and
   the origin must be in `CORS_ALLOWED_ORIGINS`.
 - Compression is gzip only (Django's built-in middleware). The only zstd/brotli package for Django is unmaintained (last release

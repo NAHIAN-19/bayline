@@ -145,7 +145,7 @@ What the engine does when the world lies or goes quiet. Each row is covered by a
 | Failure | Fallback |
 |---|---|
 | No sensor reports anything (detectors or gateway dead) | **Recall**: after `recall_seconds` (default 120, 0 = off) of GREEN with nothing waiting elsewhere, rotate to the next group in config order, always through YELLOW and ALL_RED. Fixed-time operation, never a stuck green |
-| A sensor is stuck "occupied" (CLEARED never arrives) | A vehicle present longer than `VEHICLE_PRESENCE_MAX_SECONDS` (900) stops counting immediately (the scheduler ignores it), and the ticker expires it and audits `VEHICLE_EXPIRED`. Together with `max_green` and `max_wait` it cannot starve another corridor |
+| A sensor is stuck "occupied" (CLEARED never arrives) | A vehicle present longer than the junction's `presence_max_seconds` (default 1800; 0 = never) stops counting immediately while the junction is AUTOMATIC (the scheduler ignores it), and the ticker expires it and audits `VEHICLE_EXPIRED`. The clock is paused outside AUTOMATIC and during an operator queue hold, and restarts afterwards (ADR-017, `domain/presence.py`). Together with `max_green` and `max_wait` it cannot starve another corridor |
 | An emergency detector never clears | `emergency_timeout_seconds` (120) ends the emergency; normal scheduling resumes |
 | Duplicated, replayed or reordered events | per-vehicle sequence + `event_id` dedupe (see telemetry rules) |
 | A device clock is hours off | wait time uses the server receive time; timestamps outside [-24 h, +60 s] are rejected |

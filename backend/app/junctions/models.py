@@ -37,6 +37,8 @@ class Junction(BaseModel):
     max_degraded_retries = models.PositiveSmallIntegerField(default=2)
     degraded_cooldown_seconds = models.PositiveSmallIntegerField(default=10)
     recall_seconds = models.PositiveSmallIntegerField(default=120)  # sensor-failure fallback rotation, 0 = off
+    # A vehicle "present" longer than this, while the junction runs AUTOMATIC, is a sensor ghost (ADR-017). 0 = never expire.
+    presence_max_seconds = models.PositiveIntegerField(default=1800)
     ack_latency_ms = models.PositiveSmallIntegerField(default=300)  # simulated AUTO controller only
     controller_mode = models.CharField(max_length=8, choices=ControllerMode.choices, default=ControllerMode.AUTO)
     is_active = models.BooleanField(default=True)
@@ -59,6 +61,10 @@ class Junction(BaseModel):
             ),
             models.CheckConstraint(condition=Q(max_wait_seconds__gte=1), name="junction_max_wait_pos"),
             models.CheckConstraint(condition=Q(recall_seconds__lte=3600), name="junction_recall_range"),
+            models.CheckConstraint(
+                condition=Q(presence_max_seconds=0) | Q(presence_max_seconds__gte=60, presence_max_seconds__lte=86400),
+                name="junction_presence_range",
+            ),
             models.CheckConstraint(condition=Q(max_degraded_retries__lte=10), name="junction_retries_range"),
             models.CheckConstraint(
                 condition=Q(controller_mode__in=ControllerMode.values), name="junction_controller_mode_valid"
@@ -100,6 +106,9 @@ class JunctionState(models.Model):
     mode_since = models.DateTimeField(
         null=True, blank=True
     )  # when the current mode was entered (null only for rows from before this column)
+    # Operator pause of the ghost sweep (ADR-017). Not part of the signal engine: it never touches signals, so the domain
+    # state does not carry it and engine saves leave it alone.
+    queue_hold_until = models.DateTimeField(null=True, blank=True)
     version = models.BigIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
 

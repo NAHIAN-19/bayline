@@ -33,6 +33,9 @@ class TimingsOut(serializers.Serializer):
     recall_seconds = serializers.IntegerField(
         help_text="Sensor-failure fallback: rotate after this long with nothing detected elsewhere. 0 = off."
     )
+    presence_max_seconds = serializers.IntegerField(
+        help_text="A vehicle present longer than this while AUTOMATIC is a sensor ghost and is dropped. 0 = never."
+    )
 
 
 class ConfigOut(serializers.Serializer):
@@ -61,8 +64,8 @@ class PendingCommandOut(serializers.Serializer):
 
 class AlertOut(serializers.Serializer):
     code = serializers.ChoiceField(
-        choices=["FAIL_SAFE", "DEGRADED", "CONTROLLER_OFFLINE", "ACK_OVERDUE", "DESIRED_ACTUAL_MISMATCH"],
-        help_text="DESIRED_ACTUAL_MISMATCH: the controller confirmed something other than what was commanded. ACK_OVERDUE: a command is past its deadline.",
+        choices=["FAIL_SAFE", "DEGRADED", "CONTROLLER_OFFLINE", "ACK_OVERDUE", "DESIRED_ACTUAL_MISMATCH", "QUEUE_HOLD"],
+        help_text="DESIRED_ACTUAL_MISMATCH: the controller confirmed something other than what was commanded. ACK_OVERDUE: a command is past its deadline. QUEUE_HOLD: an operator paused ghost-vehicle expiry (`since` is when it ends).",
     )
     since = serializers.DateTimeField()
 
@@ -97,6 +100,10 @@ class StateOut(serializers.Serializer):
     emergency = EmergencyOut()
     pending_command = PendingCommandOut(allow_null=True)
     degraded_reason = serializers.CharField(allow_null=True)
+    queue_hold_until = serializers.DateTimeField(
+        allow_null=True,
+        help_text="While set and in the future, ghost-vehicle expiry is paused (operator incident hold).",
+    )
     alerts = AlertOut(many=True)
 
 
