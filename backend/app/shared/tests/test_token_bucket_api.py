@@ -120,37 +120,3 @@ def test_threads_cannot_overspend_the_last_tokens(bearer, clock, monkeypatch, cl
     [t.join() for t in threads]
     assert results.count(True) == 5
     del h
-
-
-def _login(client, email, forged_ip):
-    return client.post(
-        "/api/auth/login",
-        {"email": email, "password": "wrong password here"},
-        format="json",
-        HTTP_X_FORWARDED_FOR=f"{forged_ip}, 203.0.113.9",  # <what the caller claims>, <the address the platform really saw>
-    ).status_code
-
-
-def test_rotating_a_forged_address_does_not_buy_unlimited_guesses_at_one_account(client, make_user, clock, monkeypatch):
-    """With TRUSTED_PROXY_COUNT=2 a caller who reaches the origin directly picks the client address. The per-address bucket then
-    never runs dry, so a second bucket keyed by the ACCOUNT bounds guessing however the address changes."""
-    monkeypatch.setattr(settings, "TRUSTED_PROXY_COUNT", 2)
-    make_user("OPERATOR")
-    make_user("VIEWER")
-    codes = [_login(client, "operator@example.com", f"10.0.0.{i}") for i in range(60)]
-    assert 429 in codes, "60 attempts at one account from 60 'different' addresses were never slowed"
-    assert codes.count(401) <= settings.THROTTLE_BUCKETS["login_account"][1], (
-        "more guesses than the account bucket's burst"
-    )
-    assert _login(client, "viewer@example.com", "10.0.9.9") == 401, "another account is not affected"
-
-
-def test_an_honest_user_is_never_slowed_by_the_account_bucket(client, make_user, clock):
-    make_user("OPERATOR")
-    codes = [
-        client.post(
-            "/api/auth/login", {"email": "operator@example.com", "password": "wrong password here"}, format="json"
-        ).status_code
-        for _ in range(5)
-    ]
-    assert codes == [401] * 5  # the per-address bucket (5) is what an honest typo-ing user meets first

@@ -9,7 +9,7 @@ from app.shared.docs import errors, ok
 from app.shared.exceptions import Unauthenticated
 from app.shared.permissions import principal_of
 from app.shared.serializers import StrictInputSerializer
-from app.shared.throttles import LoginAccountThrottle, LoginThrottle
+from app.shared.throttles import LoginThrottle
 
 TAG = "Auth"
 BODY_DELIVERY_HEADER = OpenApiParameter(
@@ -73,7 +73,7 @@ def _finish(api, request, issued, message):
 
 class LoginApi(PublicApi):
     throttle_scope = "login"
-    throttle_classes = [LoginThrottle, LoginAccountThrottle]
+    throttle_classes = [LoginThrottle]
 
     class InputSerializer(StrictInputSerializer):
         email = serializers.EmailField(max_length=254)

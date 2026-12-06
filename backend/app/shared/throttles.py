@@ -30,7 +30,6 @@ class ScopedThrottle(BaseThrottle):
     The bucket is read, spent and written under one process lock, so concurrent requests cannot both spend the same token."""
 
     BUCKETS: dict | None = None  # tests may override; defaults to settings.THROTTLE_BUCKETS
-    fixed_scope: str | None = None  # a throttle that always spends from one named bucket, whatever the view says
     _lock = threading.Lock()
 
     def __init__(self):
@@ -41,7 +40,7 @@ class ScopedThrottle(BaseThrottle):
         return principal.key if principal else f"ip:{client_ip(request)}"
 
     def allow_request(self, request, view):
-        scope = self.fixed_scope or getattr(view, "throttle_scope", None)
+        scope = getattr(view, "throttle_scope", None)
         if not scope:
             return True
         per_minute, burst = (self.BUCKETS or settings.THROTTLE_BUCKETS)[scope]
@@ -67,16 +66,3 @@ class LoginThrottle(ScopedThrottle):
     def identity(self, request) -> str:
         email = request.data.get("email", "") if hasattr(request.data, "get") else ""
         return f"{client_ip(request)}|{str(email).strip().lower()[:254]}"
-
-
-class LoginAccountThrottle(ScopedThrottle):
-    """15/min per ACCOUNT, whatever the address. The per-address bucket above is only as good as `client_ip`: a caller who reaches
-    the origin directly can choose their own address when TRUSTED_PROXY_COUNT counts a proxy they bypass. This one is looser (an
-    honest user never meets it) and exists so guessing at one account, and the Argon2 work it costs, stays bounded either way."""
-
-    fixed_scope = "login_account"
-
-    def identity(self, request) -> str:
-        email = request.data.get("email", "") if hasattr(request.data, "get") else ""
-        email = str(email).strip().lower()[:254]
-        return f"account|{email}" if email else f"ip:{client_ip(request)}"
