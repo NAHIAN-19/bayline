@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import DatabaseError, InterfaceError
+from django.db import InterfaceError, OperationalError
 from django.http import Http404
 from rest_framework import exceptions as drf
 from rest_framework.views import exception_handler as drf_default_handler
@@ -67,7 +67,9 @@ def api_exception_handler(exc, context):
             status_code=400,
             fields=fields if isinstance(fields, dict) else {"non_field_errors": fields},
         )
-    if isinstance(exc, (DatabaseError, InterfaceError)):
+    # Only connectivity/timeouts are "retry shortly". IntegrityError/DataError/ProgrammingError are deterministic bugs: they
+    # fall through to a 500 so a device never retries a doomed request forever.
+    if isinstance(exc, (OperationalError, InterfaceError)):
         logger.error("database_unavailable", extra={"request_id": _request_id(context)}, exc_info=exc)
         return error_response(
             code="SERVICE_UNAVAILABLE",

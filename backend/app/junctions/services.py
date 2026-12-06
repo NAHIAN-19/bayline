@@ -400,7 +400,9 @@ def junction_command_submit(
                 )
                 data = {"command_id": record.pk, "outcome": str(result.outcome), "replayed": False, "state": brief}
                 OperatorCommand.objects.filter(pk=record.pk).update(response=data)
-    except IntegrityError:
+    except IntegrityError as exc:
+        if "opcmd_unique_idempotency_key" not in str(exc):
+            raise  # anything else is a bug, not a client mistake: let it surface as a 500 with a log line
         raise Conflict(
             "This Idempotency-Key is being used by another request.", code="IDEMPOTENCY_KEY_REUSED"
         ) from None

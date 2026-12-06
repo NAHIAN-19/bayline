@@ -328,3 +328,46 @@ def test_a_rejected_command_never_reaches_the_controller(
     with django_capture_on_commit_callbacks(execute=True):
         cmd(client, green_ns, {"type": "MANUAL_GREEN_REQUEST", "direction": "N"}, bearer("OPERATOR"))
     assert controller.sent == []
+
+
+# ---------------------------------------------------------------- error mapping honesty
+def _failing_apply(error):
+    def boom(*args, **kwargs):
+        raise error
+
+    return boom
+
+
+def _submit_with_failing_apply(client, bearer, junction, monkeypatch, error, **extra):
+    from app.junctions import services
+
+    monkeypatch.setattr(services, "apply_result", _failing_apply(error))
+    return cmd(client, junction, {"type": "MANUAL_GREEN_REQUEST", "direction": "E"}, bearer("OPERATOR"), **extra)
+
+
+def test_an_unrelated_integrity_error_is_a_500_not_a_client_error_and_not_a_retry_hint(
+    client, bearer, green_ns, monkeypatch
+):
+    from django.db import IntegrityError
+
+    error = IntegrityError('duplicate key value violates unique constraint "ccmd_one_pending_per_junction"')
+    r = _submit_with_failing_apply(client, bearer, green_ns, monkeypatch, error)
+    assert r.status_code == 500 and r.json()["error"]["code"] == "INTERNAL_ERROR"
+    assert "Retry-After" not in r.headers, "a deterministic bug must not tell the device to keep retrying"
+    assert "ccmd_one_pending" not in r.content.decode(), "internals are never leaked"
+
+
+def test_the_idempotency_constraint_still_maps_to_a_409(client, bearer, green_ns, monkeypatch):
+    from django.db import IntegrityError
+
+    error = IntegrityError('duplicate key value violates unique constraint "opcmd_unique_idempotency_key"')
+    r = _submit_with_failing_apply(client, bearer, green_ns, monkeypatch, error, HTTP_IDEMPOTENCY_KEY="k9")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+def test_a_lost_database_connection_is_a_retryable_503(client, bearer, green_ns, monkeypatch):
+    from django.db import OperationalError
+
+    r = _submit_with_failing_apply(client, bearer, green_ns, monkeypatch, OperationalError("connection refused"))
+    assert r.status_code == 503 and r.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+    assert r.headers["Retry-After"] == "2"
