@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import uuid
+
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.db import models
 from django.db.models import Q
@@ -29,6 +31,9 @@ class User(AbstractBaseUser, BaseModel):
     email = models.EmailField(max_length=254)
     role = models.CharField(max_length=16, choices=Role.choices, default=Role.VIEWER)
     is_active = models.BooleanField(default=True)
+    # Kill switch: every token carries this value and is refused once it changes. Rotated on deactivation, role change,
+    # password change and "sign out everywhere" (ADR-007), so a revoked person is out on their very next request.
+    token_version = models.UUIDField(default=uuid.uuid4, editable=False)
 
     objects = UserManager()
     USERNAME_FIELD = "email"
@@ -42,6 +47,22 @@ class User(AbstractBaseUser, BaseModel):
 
     def __str__(self) -> str:
         return f"user:{self.pk}"
+
+
+class UserSession(models.Model):
+    """One sign-in on one browser or script. Both tokens carry its id; deleting the row signs that device out at once."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="sessions")
+    user_agent = models.CharField(max_length=200, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(auto_now_add=True)  # moved on every refresh
+
+    class Meta:
+        indexes = [models.Index(fields=["user", "-last_seen_at"], name="session_user_idx")]
+
+    def __str__(self) -> str:
+        return f"session:{self.pk}"
 
 
 class DeviceScope(models.TextChoices):

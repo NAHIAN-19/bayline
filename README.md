@@ -206,7 +206,7 @@ A cold start on a free hosting tier triggers this path; the demo junction then b
   the origin must be in `CORS_ALLOWED_ORIGINS`.
 - Compression is gzip only (Django's built-in middleware). The only zstd/brotli package for Django is unmaintained (last release
   2023), so none was added. See ADR-009 outcome.
-- A deactivated user's access token stays valid for up to 10 minutes (stateless verification); refresh re-checks the database.
+- Access tokens are checked against the database on every request (one query), so sign-out, deactivation and role changes apply at once.
 - Any signed-in user can read any junction (single-tenant internal tool). Roles are VIEWER, OPERATOR, ADMIN.
 - Single worker process by design: the channel layer and connection counts are in memory (no Redis). See `docs/10-deployment.md`.
 - Free-tier hosting spins down after inactivity and wakes in about a minute; a keep-alive ping is documented.
@@ -239,7 +239,9 @@ secret scan before every commit; the OpenAPI schema validated with no warnings.
 
 ## Security notes
 
-Access JWT 10 minutes (HS256 pinned, issuer and audience checked, a `role` claim only, a signing key separate from Django's secret).
+Access JWT 10 minutes (HS256 pinned, issuer and audience checked, no role or email in it, a signing key separate from Django's secret), tied to
+a per-device database session and the account's `token_version`: every request verifies both, so revocation is immediate. Sessions are
+listable and revocable, and a reused refresh token signs its session out.
 Refresh token is an HttpOnly, `SameSite=Strict` cookie scoped to `/api/auth`, rotated on use with a blacklist, and refresh/logout
 require an `X-Requested-With` header. Passwords use Argon2id. Device keys are stored as a SHA-256 of a high-entropy secret and shown
 once. Every endpoint declares authentication, a role, a strict input serializer (unknown fields, wrong types and untrimmed

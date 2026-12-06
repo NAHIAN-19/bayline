@@ -167,11 +167,12 @@ def test_invalid_requests_count_against_the_limit_too(client, bearer, junction, 
     assert client.post("/api/telemetry/events", {}, format="json", **h).status_code == 429
 
 
-def test_the_throttle_runs_before_any_database_work(client, bearer, junction, tight_rates, django_assert_num_queries):
+def test_the_throttle_runs_before_any_junction_work(client, bearer, junction, tight_rates, django_assert_num_queries):
+    """A throttled request costs only the one authentication lookup (the throttle is keyed by who is calling)."""
     h = bearer("VIEWER")
     for _ in range(3):
         client.get(f"/api/junctions/{junction.pk}", **h)
-    with django_assert_num_queries(0):
+    with django_assert_num_queries(1):
         assert client.get(f"/api/junctions/{junction.pk}", **h).status_code == 429
 
 

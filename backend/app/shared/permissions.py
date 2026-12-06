@@ -15,6 +15,7 @@ class Principal:
     id: int
     role: str | None = None
     scope: str | None = None
+    session_id: str | None = None  # users only: the sign-in this request belongs to
 
     @property
     def key(self) -> str:
@@ -29,11 +30,7 @@ def principal_of(request) -> Principal | None:
     user = getattr(request, "user", None)
     if user is None or not getattr(user, "is_authenticated", False):
         return None
-    direct = getattr(user, "principal", None)
-    if direct is not None:
-        return direct
-    role = user.token.get("role") if hasattr(user, "token") else None
-    return Principal("user", int(user.id), role=role) if role in ROLE_RANK else None
+    return getattr(user, "principal", None)
 
 
 class AccessPermission(BasePermission):

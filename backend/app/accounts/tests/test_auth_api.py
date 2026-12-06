@@ -100,7 +100,25 @@ def test_refresh_rotates_and_the_old_token_cannot_be_reused(client, make_user):
     assert second != first
     reuse = client.post("/api/auth/refresh", {"refresh": first}, format="json")
     assert reuse.status_code == 401 and reuse.json()["error"]["code"] == "SESSION_EXPIRED"
+    # Straight after the rotation this is two tabs racing, not theft: the legitimate new token still works.
     assert client.post("/api/auth/refresh", {"refresh": second}, format="json").status_code == 200
+
+
+def test_reusing_an_old_refresh_token_later_signs_the_whole_sign_in_out(client, make_user):
+    """A copied refresh token used after the real one has moved on: the thief and the owner both lose the session."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+    from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
+
+    make_user("OPERATOR")
+    first = login(client, **BODY).json()["data"]["refresh"]
+    second = client.post("/api/auth/refresh", {"refresh": first}, format="json", **BODY).json()["data"]["refresh"]
+    BlacklistedToken.objects.update(blacklisted_at=timezone.now() - timedelta(minutes=5))
+    assert client.post("/api/auth/refresh", {"refresh": first}, format="json").status_code == 401
+    assert client.post("/api/auth/refresh", {"refresh": second}, format="json").status_code == 401, (
+        "reuse detected: the session is gone"
+    )
 
 
 def test_cookie_refresh_requires_the_csrf_header_and_rotates_the_cookie(client, make_user):
@@ -143,7 +161,7 @@ def test_valid_access_token_reaches_a_protected_endpoint(client, make_user):
 def test_access_token_claims_carry_no_personal_data(make_user):
     user = make_user("VIEWER")
     claims = jwt.decode(_issue(user).access, options={"verify_signature": False})
-    assert set(claims) == {"token_type", "exp", "iat", "jti", "user_id", "role", "iss", "aud"}
+    assert set(claims) == {"token_type", "exp", "iat", "jti", "user_id", "sid", "tv", "iss", "aud"}
 
 
 @pytest.mark.parametrize(

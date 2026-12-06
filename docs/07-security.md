@@ -3,8 +3,9 @@
 Principle: secure by default; never trust client input; fail closed; the database enforces what it can.
 
 ## Authentication and authorization (ADR-007)
-- Humans: SimpleJWT. Access 10 min, `role` claim, stateless verification (`JWTStatelessUserAuthentication`), pinned algorithm,
-  `iss`/`aud` set, separate `JWT_SIGNING_KEY` env (not the Django SECRET_KEY). Refresh 24 h, rotating + blacklist. In the browser the
+- Humans: SimpleJWT. Access 10 min, claims `sid` (session) and `tv` (token_version) and no role, no email. Each request is verified (signature,
+  pinned algorithm, `iss`/`aud`, expiry) and then checked against the database in ONE query: the session row exists, the user is active,
+  `token_version` matches; the role is read from that row. Revocation is therefore immediate (ADR-007). `iss`/`aud` set, separate `JWT_SIGNING_KEY` env (not the Django SECRET_KEY). Refresh 24 h, rotating + blacklist. In the browser the
   refresh token lives in an HttpOnly + Secure + `SameSite=Strict` cookie named `bayline_refresh`, set by Django itself and scoped to
   `/api/auth` (ADR-016); the console reaches the API through a same-origin rewrite so the cookie is first party. Refresh and logout also
   require an `X-Requested-With` header (a cross-site form cannot send it). Scripts opt in to the token in the body with

@@ -1,5 +1,6 @@
 """Query budgets (docs/08) and N+1 guards. Counted on committed rows (transaction=True) and without the BEGIN/COMMIT
-bookkeeping statements, so the numbers mean "queries the code chose to run"."""
+bookkeeping statements, so the numbers mean "queries the code chose to run". A request signed in as a person includes ONE
+authentication query (session + account + token_version in a single join, ADR-007); a device-key request has its own key lookup."""
 
 import uuid
 
@@ -62,13 +63,13 @@ def test_budget_junction_snapshot(client, bearer, green):
 def test_budget_history_page(client, bearer, green):
     auth = bearer("VIEWER")
     r, n = queries(lambda: client.get(f"/api/junctions/{green.pk}/history", **auth))
-    assert r.status_code == 200 and n <= 2, n
+    assert r.status_code == 200 and n <= 3, n
 
 
 def test_budget_telemetry_event(client, bearer, green):
     auth = bearer("OPERATOR")
     r, n = queries(lambda: client.post("/api/telemetry/events", telemetry(green), format="json", **auth))
-    assert r.status_code == 201 and n <= 7, n
+    assert r.status_code == 201 and n <= 8, n
 
 
 def test_budget_telemetry_duplicate_is_cheaper(client, bearer, green):
@@ -82,7 +83,7 @@ def test_budget_command(client, bearer, green):
     auth = bearer("OPERATOR")
     body = {"type": "MANUAL_GREEN_REQUEST", "direction": "E"}
     r, n = queries(lambda: client.post(f"/api/junctions/{green.pk}/commands", body, format="json", **auth))
-    assert r.status_code == 202 and n <= 7, n
+    assert r.status_code == 202 and n <= 8, n
 
 
 def test_budget_controller_ack(client, bearer, green):
@@ -92,7 +93,7 @@ def test_budget_controller_ack(client, bearer, green):
     )
     body = {"junction_id": str(green.pk), "command_id": pending_command(green).pk, "result": "ACK"}
     r, n = queries(lambda: client.post("/api/controller/ack", body, format="json", **h))
-    assert r.status_code == 200 and n <= 6, n
+    assert r.status_code == 200 and n <= 7, n
 
 
 def test_budget_login(client, make_user):

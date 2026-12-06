@@ -24,6 +24,8 @@ THROTTLE_RATES = {
     "telemetry": "600/min",
     "ack": "120/min",
     "junction_create": "10/min",
+    "admin_read": "120/min",
+    "admin_write": "30/min",
     "anon": "30/min",
 }
 

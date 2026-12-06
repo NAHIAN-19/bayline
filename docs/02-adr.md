@@ -48,7 +48,7 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
 - Consequences: no Redis needed on one process. If scaled to more processes, swap in channels-redis (a settings
   change). Channel capacity is small and slow consumers get dropped messages, then resync via the next snapshot.
 
-## ADR-007: Auth = short-lived stateless JWT access + rotating refresh (body-based) + device API keys
+## ADR-007: Auth = short-lived JWT access tied to a database session + rotating refresh + device API keys (amended 2026-12-06)
 - Why auth at all: command and telemetry endpoints are safety-relevant; the backend rules demand authN/authZ on every endpoint.
 - Decision: SimpleJWT. Access 10 min, `role` claim, verified statelessly (no DB hit on hot paths). Refresh 24 h,
   rotating with blacklist, passed in the request body (Postman-friendly). The Next.js app stores refresh in an
@@ -56,7 +56,15 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
   Safari/Firefox), and keeps the access token in memory. Machines use hashed API keys with scopes `TELEMETRY` or `CONTROLLER`.
   Roles: VIEWER < OPERATOR < ADMIN. Passwords: Argon2id, tuned for the free tier.
 - Rejected: opaque tokens (a DB hit per request for no benefit; only one backend); localStorage refresh token (XSS-exposed).
-- Consequences: a deactivated user keeps working until the access token expires (10 min). Accepted and documented.
+- Consequences (original): a deactivated user keeps working until the access token expires (10 min). Accepted and documented.
+- Amendment (author's challenge: "don't tokens get checked each request? if we rotate the token version won't this solve it?"): the
+  original trade-off bought nothing here (one backend, one database, an indexed primary-key lookup). Now every access token carries a
+  session id (`sid`) and the account's `token_version` (`tv`), and each request runs ONE query: the `UserSession` row must exist, the user must be
+  active, and `token_version` must match. The role comes from that same row, not from the token. So sign-out, a deactivation, a role
+  change, a password change and "sign out everywhere" all take effect on the very next request. Sessions are per device and listable/revocable
+  (`/api/auth/sessions`). Refresh rotation stays one-time-use inside the same session, and presenting an already-used refresh token (after a
+  15 s grace for two tabs racing) signs that whole session out, since someone copied it. Cost: +1 query on every person-authenticated
+  request (device keys already did a lookup); the budgets in docs/08 include it. Mirrors the pattern in the author's clubverse project.
 
 ## ADR-008: Idempotency and ordering
 - Decision: telemetry `event_id` is globally unique (unique partial index on `audit.dedupe_key`); a duplicate returns

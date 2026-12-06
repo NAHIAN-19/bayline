@@ -1,4 +1,4 @@
-"""Two ways in: a short-lived stateless JWT (humans) or a hashed device API key (machines)."""
+"""Two ways in: a short-lived JWT tied to a database session (humans) or a hashed device API key (machines)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import hmac
 import secrets
 from dataclasses import dataclass
 
+from django.core.exceptions import ValidationError
 from drf_spectacular.extensions import OpenApiAuthenticationExtension
 from rest_framework import authentication, exceptions
 from rest_framework_simplejwt.authentication import JWTStatelessUserAuthentication
@@ -14,24 +15,39 @@ from rest_framework_simplejwt.exceptions import InvalidToken
 
 from app.shared.permissions import ROLE_RANK, Principal
 
+from .models import UserSession
+
 DEVICE_PREFIX = "bl_"
 _PREFIX_LEN = 8
 
 
 class BaylineJWTAuthentication(JWTStatelessUserAuthentication):
-    """Verified statelessly (no DB hit on hot paths). Algorithm, issuer and audience are pinned in SIMPLE_JWT.
-
-    A deactivated user keeps working until the access token expires (<= 10 min); refresh re-checks the database (ADR-007).
-    """
+    """The signature, algorithm, issuer, audience and expiry are checked by SimpleJWT; then ONE indexed query proves the
+    sign-in is still alive: its session exists, the account is active and `token_version` still matches. The role comes from the
+    database, never from the token, so a demotion or deactivation applies on the very next request (ADR-007)."""
 
     def authenticate(self, request):
         result = super().authenticate(request)  # returns None for any scheme other than Bearer (e.g. Device)
         if result is None:
             return None
-        user, token = result
-        if token.get("role") not in ROLE_RANK or token.get("token_type") != "access":
-            raise InvalidToken("Token has no valid role.")
-        return user, token
+        _, token = result
+        if token.get("token_type") != "access":
+            raise InvalidToken("Not an access token.")
+        sid, tv, raw_uid = token.get("sid"), token.get("tv"), token.get("user_id")
+        role, uid = None, None
+        if isinstance(sid, str) and isinstance(tv, str) and str(raw_uid).isdigit():
+            uid = int(raw_uid)
+            try:
+                role = (
+                    UserSession.objects.filter(pk=sid, user_id=uid, user__is_active=True, user__token_version=tv)
+                    .values_list("user__role", flat=True)
+                    .first()
+                )
+            except (ValueError, ValidationError):  # a malformed uuid in a (validly signed) token
+                role = None
+        if role not in ROLE_RANK:
+            raise exceptions.AuthenticationFailed("Session ended. Sign in again.", code="session_revoked")
+        return AuthenticatedUser(Principal("user", uid, role=role, session_id=sid)), token
 
     def authenticate_header(self, request):
         return 'Bearer realm="bayline"'
@@ -46,17 +62,21 @@ class BearerScheme(OpenApiAuthenticationExtension):
             "type": "http",
             "scheme": "bearer",
             "bearerFormat": "JWT",
-            "description": "Access token (10 min) from `POST /api/auth/login`. Roles: VIEWER < OPERATOR < ADMIN.",
+            "description": "Access token (10 min) from `POST /api/auth/login`. Checked against the database on every request, so signing "
+            "out, deactivation or a role change take effect at once. Roles: VIEWER < OPERATOR < ADMIN.",
         }
 
 
 @dataclass(frozen=True)
-class DevicePrincipal:
-    """What `request.user` is for a machine caller."""
+class AuthenticatedUser:
+    """What `request.user` is for any authenticated caller (a signed-in person or a machine): just the Principal."""
 
     principal: Principal
     is_authenticated: bool = True
     is_active: bool = True
+
+
+DevicePrincipal = AuthenticatedUser
 
 
 def hash_secret(secret: str) -> str:

@@ -39,7 +39,8 @@ class UserOutput(serializers.Serializer):
 
 class TokenOutput(serializers.Serializer):
     access = serializers.CharField(
-        help_text="JWT, 10 minutes. Send as `Authorization: Bearer <access>`. Carries a `role` claim."
+        help_text="JWT, 10 minutes. Send as `Authorization: Bearer <access>`. Tied to a server-side session: ends at "
+        "sign-out, deactivation or a role change."
     )
     expires_in = serializers.IntegerField(help_text="Access token lifetime in seconds.")
     refresh = serializers.CharField(required=False, help_text="Only present when `X-Token-Delivery: body` was sent.")
@@ -98,7 +99,7 @@ class LoginApi(PublicApi):
     def post(self, request):
         data = self.InputSerializer(data=request.data)
         data.is_valid(raise_exception=True)
-        issued = services.tokens_login(**data.validated_data)
+        issued = services.tokens_login(**data.validated_data, user_agent=request.headers.get("User-Agent", ""))
         return _finish(self, request, issued, "Signed in.")
 
 
@@ -136,12 +137,19 @@ class LogoutApi(PublicApi):
 
     class InputSerializer(StrictInputSerializer):
         refresh = serializers.CharField(max_length=2048, required=False)
+        everywhere = serializers.BooleanField(
+            required=False,
+            default=False,
+            help_text="Also sign out every other device: rotates the account's `token_version`, so every token it ever "
+            "issued is refused from now on.",
+        )
 
     @extend_schema(
         tags=[TAG],
-        summary="Sign out (revoke the refresh token)",
-        description="Blacklists the refresh token (from the body, or the cookie) and clears the cookie. Always succeeds: an "
-        "already-revoked or expired token is the outcome the caller wanted.",
+        summary="Sign out (this device, or everywhere)",
+        description="Ends this sign-in: its session is deleted (the access token stops working at once) and the refresh token "
+        "(from the body, or the cookie) is blacklisted. With `everywhere: true` every device of this account is signed out. "
+        "Always succeeds: an already-revoked or expired token is the outcome the caller wanted.",
         parameters=[CSRF_HEADER],
         request=InputSerializer,
         responses={200: ok(None, "LogoutEnvelope"), **errors(400, 429)},
@@ -149,7 +157,10 @@ class LogoutApi(PublicApi):
     def post(self, request):
         data = self.InputSerializer(data=request.data or {})
         data.is_valid(raise_exception=True)
-        services.tokens_revoke(refresh_token=data.validated_data.get("refresh") or request.COOKIES.get(REFRESH_COOKIE))
+        services.tokens_revoke(
+            refresh_token=data.validated_data.get("refresh") or request.COOKIES.get(REFRESH_COOKIE),
+            everywhere=data.validated_data["everywhere"],
+        )
         response = self.respond(message="Signed out.")
         clear_refresh_cookie(response)
         return response
@@ -185,8 +196,8 @@ class MeApi(BaseApi):
     @extend_schema(
         tags=[TAG],
         summary="Who am I",
-        description="Returns the signed-in user. The token itself carries only the user id and role (no email: tokens hold no "
-        "personal data), so this does one indexed lookup.",
+        description="Returns the signed-in user (the role is the current one from the database). Tokens hold no email or "
+        "other personal data, so this does one indexed lookup.",
         responses={200: ok(UserOutput, "MeEnvelope"), **errors(401, 429)},
     )
     def get(self, request):
@@ -195,3 +206,76 @@ class MeApi(BaseApi):
             raise Unauthenticated("Not a user session.")
         user = selectors.user_get(principal.id)
         return self.respond({"id": user.pk, "email": user.email, "role": user.role})
+
+
+class SessionOutput(serializers.Serializer):
+    id = serializers.UUIDField()
+    user_agent = serializers.CharField(help_text="The browser or script that signed in (truncated to 200 characters).")
+    created_at = serializers.DateTimeField()
+    last_seen_at = serializers.DateTimeField(help_text="Last token refresh.")
+    current = serializers.BooleanField(help_text="True for the session making this request.")
+
+
+class SessionsApi(BaseApi):
+    required_role = "VIEWER"
+    throttle_scope = "auth"
+
+    @extend_schema(
+        tags=[TAG],
+        summary="My signed-in devices",
+        description="Every active sign-in of the calling user, newest first (max 50).",
+        responses={200: ok(SessionOutput, "SessionsEnvelope", many=True), **errors(401, 429)},
+    )
+    def get(self, request):
+        principal = principal_of(request)
+        if principal.kind != "user":
+            raise Unauthenticated("Not a user session.")
+        return self.respond(services.sessions_list(user_id=principal.id, current_session_id=principal.session_id))
+
+
+class SessionDetailApi(BaseApi):
+    required_role = "VIEWER"
+    throttle_scope = "auth"
+
+    @extend_schema(
+        tags=[TAG],
+        summary="Sign one device out",
+        description="Deletes one of your own sessions: its access and refresh tokens stop working at once. Another user's "
+        "session id returns 404.",
+        request=None,
+        responses={200: ok(None, "SessionRevokedEnvelope"), **errors(401, 404, 429)},
+    )
+    def delete(self, request, session_id):
+        principal = principal_of(request)
+        if principal.kind != "user":
+            raise Unauthenticated("Not a user session.")
+        services.session_revoke(user_id=principal.id, session_id=session_id)
+        return self.respond(message="Session ended.")
+
+
+class PasswordApi(BaseApi):
+    required_role = "VIEWER"
+    throttle_scope = "login"  # guessing the current password is a login attempt
+
+    class InputSerializer(StrictInputSerializer):
+        current_password = serializers.CharField(max_length=128, trim_whitespace=False, write_only=True)
+        new_password = serializers.CharField(max_length=128, trim_whitespace=False, write_only=True)
+
+    @extend_schema(
+        tags=[TAG],
+        summary="Change my password",
+        description="Needs the current password. The new one must be at least 12 characters and not a common password. "
+        "Every session of the account ends (all devices must sign in again), because `token_version` is rotated.",
+        request=InputSerializer,
+        responses={200: ok(None, "PasswordChangedEnvelope"), **errors(400, 401, 429)},
+    )
+    def post(self, request):
+        principal = principal_of(request)
+        if principal.kind != "user":
+            raise Unauthenticated("Not a user session.")
+        data = self.InputSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+        services.password_change(user_id=principal.id, **data.validated_data)
+        response = self.respond(message="Password changed. Sign in again.")
+        clear_refresh_cookie(response)
+        return response

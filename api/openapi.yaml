@@ -130,10 +130,11 @@ paths:
   /api/auth/logout:
     post:
       operationId: auth_logout_create
-      description: 'Blacklists the refresh token (from the body, or the cookie) and
-        clears the cookie. Always succeeds: an already-revoked or expired token is
-        the outcome the caller wanted.'
-      summary: Sign out (revoke the refresh token)
+      description: 'Ends this sign-in: its session is deleted (the access token stops
+        working at once) and the refresh token (from the body, or the cookie) is blacklisted.
+        With `everywhere: true` every device of this account is signed out. Always
+        succeeds: an already-revoked or expired token is the outcome the caller wanted.'
+      summary: Sign out (this device, or everywhere)
       parameters:
       - in: header
         name: X-Requested-With
@@ -171,9 +172,9 @@ paths:
   /api/auth/me:
     get:
       operationId: auth_me_retrieve
-      description: 'Returns the signed-in user. The token itself carries only the
-        user id and role (no email: tokens hold no personal data), so this does one
-        indexed lookup.'
+      description: Returns the signed-in user (the role is the current one from the
+        database). Tokens hold no email or other personal data, so this does one indexed
+        lookup.
       summary: Who am I
       tags:
       - Auth
@@ -186,6 +187,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MeEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/auth/password:
+    post:
+      operationId: auth_password_create
+      description: Needs the current password. The new one must be at least 12 characters
+        and not a common password. Every session of the account ends (all devices
+        must sign in again), because `token_version` is rotated.
+      summary: Change my password
+      tags:
+      - Auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordInputRequest'
+        required: true
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasswordChangedEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
         '401':
           content:
@@ -246,6 +290,78 @@ paths:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
         '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/auth/sessions:
+    get:
+      operationId: auth_sessions_retrieve
+      description: Every active sign-in of the calling user, newest first (max 50).
+      summary: My signed-in devices
+      tags:
+      - Auth
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionsEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/auth/sessions/{session_id}:
+    delete:
+      operationId: auth_sessions_destroy
+      description: 'Deletes one of your own sessions: its access and refresh tokens
+        stop working at once. Another user''s session id returns 404.'
+      summary: Sign one device out
+      parameters:
+      - in: path
+        name: session_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - Auth
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionRevokedEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
           content:
             application/json:
               schema:
@@ -377,6 +493,196 @@ paths:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
         '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/devices:
+    get:
+      operationId: devices_list
+      description: ADMIN only. Machine credentials (sensors and controllers). Search
+        by name or key prefix, filter by scope and active status, sort by name, creation
+        time or scope. Secrets are never returned.
+      summary: List device keys
+      parameters:
+      - in: query
+        name: is_active
+        schema:
+          type: boolean
+      - in: query
+        name: limit
+        schema:
+          type: integer
+        description: 1-100, default 50.
+      - in: query
+        name: offset
+        schema:
+          type: integer
+        description: Rows to skip, default 0.
+      - in: query
+        name: scope
+        schema:
+          type: string
+          enum:
+          - CONTROLLER
+          - TELEMETRY
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Case-insensitive substring match.
+      - in: query
+        name: sort
+        schema:
+          type: string
+          enum:
+          - -created_at
+          - -name
+          - -scope
+          - created_at
+          - name
+          - scope
+        description: Default `name`.
+      tags:
+      - Administration
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceListEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+    post:
+      operationId: devices_create
+      description: ADMIN only. Scope TELEMETRY may post sensor events; CONTROLLER
+        may post acknowledgements. The key is returned once, in this response, and
+        only its hash is stored.
+      summary: Create a device key
+      tags:
+      - Administration
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DevicesCreateInputRequest'
+        required: true
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceCreatedEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/devices/{device_id}:
+    patch:
+      operationId: devices_update
+      description: 'ADMIN only. `is_active: false` revokes the key: the next request
+        with it gets 401. To rotate a key, create a new one, switch the device over,
+        then revoke the old one.'
+      summary: Rename or revoke a device key
+      parameters:
+      - in: path
+        name: device_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Administration
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedDeviceDetailUpdateInputRequest'
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceUpdatedEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
           content:
             application/json:
               schema:
@@ -1100,6 +1406,211 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
+  /api/users:
+    get:
+      operationId: users_list
+      description: ADMIN only. Search by email, filter by role and active status,
+        sort by email, creation time or role (prefix `-` for descending). Offset pages
+        with a `total`.
+      summary: List users
+      parameters:
+      - in: query
+        name: is_active
+        schema:
+          type: boolean
+      - in: query
+        name: limit
+        schema:
+          type: integer
+        description: 1-100, default 50.
+      - in: query
+        name: offset
+        schema:
+          type: integer
+        description: Rows to skip, default 0.
+      - in: query
+        name: role
+        schema:
+          type: string
+          enum:
+          - ADMIN
+          - OPERATOR
+          - VIEWER
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Case-insensitive substring match.
+      - in: query
+        name: sort
+        schema:
+          type: string
+          enum:
+          - -created_at
+          - -email
+          - -role
+          - created_at
+          - email
+          - role
+        description: Default `email`.
+      tags:
+      - Administration
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserListEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+    post:
+      operationId: users_create
+      description: ADMIN only. Creates an account with the given role. The email is
+        unique ignoring case.
+      summary: Create a user
+      tags:
+      - Administration
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UsersCreateInputRequest'
+            examples:
+              NewOperator:
+                value:
+                  email: shift.lead@example.com
+                  password: a long passphrase 42
+                  role: OPERATOR
+                summary: New operator
+        required: true
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserCreatedEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/users/{user_id}:
+    patch:
+      operationId: users_update
+      description: 'ADMIN only. A change to the role, the active flag or the password
+        signs that user out of every device at once (their `token_version` rotates).
+        You cannot change **your own** role or status (`409 CANNOT_MODIFY_SELF`),
+        so the last administrator cannot lock themselves out. Users are deactivated,
+        never deleted: the audit trail keeps pointing at them.'
+      summary: Change a user's role, status or password
+      parameters:
+      - in: path
+        name: user_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Administration
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedUserDetailUpdateInputRequest'
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserUpdatedEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
 components:
   schemas:
     AckEnvelope:
@@ -1370,6 +1881,132 @@ components:
         * `ONLINE` - ONLINE
         * `OFFLINE` - OFFLINE
         * `UNKNOWN` - UNKNOWN
+    DeviceCreated:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        scope:
+          $ref: '#/components/schemas/ScopeEnum'
+        key_prefix:
+          type: string
+          description: 'First 8 characters after `bl_`: identifies the key. The secret
+            is never shown again.'
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        key:
+          type: string
+          description: 'The full key. Shown ONCE, here. Send as `Authorization: Device
+            <key>`.'
+      required:
+      - created_at
+      - id
+      - is_active
+      - key
+      - key_prefix
+      - name
+      - scope
+    DeviceCreatedEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/DeviceCreated'
+      required:
+      - data
+      - message
+    DeviceItem:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        scope:
+          $ref: '#/components/schemas/ScopeEnum'
+        key_prefix:
+          type: string
+          description: 'First 8 characters after `bl_`: identifies the key. The secret
+            is never shown again.'
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - created_at
+      - id
+      - is_active
+      - key_prefix
+      - name
+      - scope
+    DeviceListEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/DevicePage'
+      required:
+      - data
+      - message
+    DevicePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceItem'
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+      required:
+      - items
+      - limit
+      - offset
+      - total
+    DeviceUpdatedEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/DeviceItem'
+      required:
+      - data
+      - message
+    DevicesCreateInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        scope:
+          $ref: '#/components/schemas/ScopeEnum'
+      required:
+      - name
+      - scope
     EmergencyOut:
       type: object
       properties:
@@ -1632,6 +2269,11 @@ components:
           type: string
           minLength: 1
           maxLength: 2048
+        everywhere:
+          type: boolean
+          default: false
+          description: 'Also sign out every other device: rotates the account''s `token_version`,
+            so every token it ever issued is refused from now on.'
     ManualOut:
       type: object
       properties:
@@ -1672,6 +2314,46 @@ components:
         * `EMERGENCY` - EMERGENCY
         * `DEGRADED` - DEGRADED
         * `FAIL_SAFE` - FAIL_SAFE
+    PasswordChangedEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+      required:
+      - message
+    PasswordInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        current_password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          maxLength: 128
+        new_password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          maxLength: 128
+      required:
+      - current_password
+      - new_password
+    PatchedDeviceDetailUpdateInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        is_active:
+          type: boolean
+          description: false revokes the key at once (it can be re-enabled).
     PatchedJunctionDetailUpdateInputRequest:
       type: object
       description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
@@ -1685,6 +2367,21 @@ components:
           $ref: '#/components/schemas/TimingsInputRequest'
         controller_mode:
           $ref: '#/components/schemas/ControllerModeEnum'
+    PatchedUserDetailUpdateInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        role:
+          $ref: '#/components/schemas/RoleEnum'
+        is_active:
+          type: boolean
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: Reset to this password.
+          maxLength: 128
     PendingCommandOut:
       type: object
       properties:
@@ -1851,6 +2548,64 @@ components:
         * `VIEWER` - VIEWER
         * `OPERATOR` - OPERATOR
         * `ADMIN` - ADMIN
+    ScopeEnum:
+      enum:
+      - TELEMETRY
+      - CONTROLLER
+      type: string
+      description: |-
+        * `TELEMETRY` - TELEMETRY
+        * `CONTROLLER` - CONTROLLER
+    SessionOutput:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_agent:
+          type: string
+          description: The browser or script that signed in (truncated to 200 characters).
+        created_at:
+          type: string
+          format: date-time
+        last_seen_at:
+          type: string
+          format: date-time
+          description: Last token refresh.
+        current:
+          type: boolean
+          description: True for the session making this request.
+      required:
+      - created_at
+      - current
+      - id
+      - last_seen_at
+      - user_agent
+    SessionRevokedEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+      required:
+      - message
+    SessionsEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionOutput'
+      required:
+      - data
+      - message
     SnapshotEnvelope:
       type: object
       properties:
@@ -2235,7 +2990,8 @@ components:
         access:
           type: string
           description: 'JWT, 10 minutes. Send as `Authorization: Bearer <access>`.
-            Carries a `role` claim.'
+            Tied to a server-side session: ends at sign-out, deactivation or a role
+            change.'
         expires_in:
           type: integer
           description: Access token lifetime in seconds.
@@ -2256,6 +3012,56 @@ components:
       description: |-
         * `MANUAL_GREEN_REQUEST` - MANUAL_GREEN_REQUEST
         * `RETURN_TO_AUTOMATIC` - RETURN_TO_AUTOMATIC
+    UserCreatedEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/UserItem'
+      required:
+      - data
+      - message
+    UserItem:
+      type: object
+      properties:
+        id:
+          type: integer
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/RoleEnum'
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        active_sessions:
+          type: integer
+          description: Signed-in devices right now (list only).
+      required:
+      - created_at
+      - email
+      - id
+      - is_active
+      - role
+    UserListEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/UserPage'
+      required:
+      - data
+      - message
     UserOutput:
       type: object
       properties:
@@ -2270,6 +3076,61 @@ components:
       - email
       - id
       - role
+    UserPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserItem'
+        total:
+          type: integer
+          description: Rows matching the filters, before paging.
+        limit:
+          type: integer
+        offset:
+          type: integer
+      required:
+      - items
+      - limit
+      - offset
+      - total
+    UserUpdatedEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/UserItem'
+      required:
+      - data
+      - message
+    UsersCreateInputRequest:
+      type: object
+      description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object
+        bodies. Base for every input serializer.
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 1
+          maxLength: 254
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+          description: At least 12 characters, not a common password.
+          maxLength: 128
+        role:
+          allOf:
+          - $ref: '#/components/schemas/RoleEnum'
+          default: VIEWER
+      required:
+      - email
+      - password
     VehicleTypeEnum:
       enum:
       - EMERGENCY
@@ -2311,8 +3172,9 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: 'Access token (10 min) from `POST /api/auth/login`. Roles: VIEWER
-        < OPERATOR < ADMIN.'
+      description: 'Access token (10 min) from `POST /api/auth/login`. Checked against
+        the database on every request, so signing out, deactivation or a role change
+        take effect at once. Roles: VIEWER < OPERATOR < ADMIN.'
     DeviceKey:
       type: apiKey
       in: header

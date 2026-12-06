@@ -51,5 +51,4 @@ Engine policy details the specs left open. All are in `state_machine.py` with te
 - Not deployed yet; no live URLs.
 - Single uvicorn worker by design (in-memory channel layer, ADR-004). A single junction handles roughly 45 events/s locally (docs/08); junctions do not block each other.
 - A vehicle present for more than 30 minutes while AUTOMATIC is treated as a sensor ghost (ADR-017): per-junction `presence_max_seconds`, paused outside AUTOMATIC and by an operator hold.
-- Access tokens stay valid for up to 10 minutes after a user is deactivated (stateless verification); refresh re-checks the database.
 - Any signed-in user can read any junction (single-tenant internal tool); there is no per-junction ownership.
