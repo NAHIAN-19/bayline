@@ -143,7 +143,7 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
 - Amendment (the first version wrote off real queues): a real incident (accident, roadworks, a controller outage) also keeps vehicles
   "present" for a long time, and a flat 15-minute rule would silently erase a genuine queue. The pure rule in `domain/presence.py` now
   says: expiry runs only while the junction is AUTOMATIC (nobody is being served in MANUAL, EMERGENCY, DEGRADED or FAIL_SAFE, so the clock
-  does not run); returning to AUTOMATIC, or an operator hold ending, gives every vehicle a fresh window; an OPERATOR can pause the sweep
+  does not run); returning to AUTOMATIC, an operator hold ending, or an admin changing `presence_max_seconds` gives every vehicle a fresh window; an OPERATOR can pause the sweep
   with `PUT /api/junctions/{id}/queue-hold` (60-14400 s, ends by itself, `DELETE` ends it sooner, audited, bumps the version).
 - Consequences: a dead sensor degrades the junction to fixed-time operation instead of freezing it, and an incident or outage does not
   erase the queue. A stuck sensor in AUTOMATIC still clears after the limit unless an operator holds. An ADMIN can raise the limit or turn it off per junction.
@@ -165,7 +165,7 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
   PostgreSQL is already the only shared state and can carry both jobs.
 - Decision:
   1. Realtime: every worker keeps its in-memory channel layer for its own sockets. After a commit the worker also sends
-     `pg_notify('bayline_changes', {junction_id, version, audit_ids, origin})`. Each worker listens on one dedicated connection,
+     `pg_notify('bayline_junction', {junction_id, version, audit_ids, origin})`. Each worker listens on one dedicated connection,
      skips messages it sent itself, and for a watched junction loads the current snapshot (and any new audit rows) from the database and
      pushes to its local sockets. The payload carries ids and a version only (8000 byte NOTIFY limit, no data leaks through the channel),
      and a worker that has already pushed that version ignores the notification (coalescing). After the listener reconnects every watched

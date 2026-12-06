@@ -5,10 +5,10 @@ Principle: secure by default; never trust client input; fail closed; the databas
 ## Authentication and authorization (ADR-007)
 - Humans: SimpleJWT. Access 10 min, claims `sid` (session) and `tv` (token_version) and no role, no email. Each request is verified (signature,
   pinned algorithm, `iss`/`aud`, expiry) and then checked against the database in ONE query: the session row exists, the user is active,
-  `token_version` matches; the role is read from that row. Revocation is therefore immediate (ADR-007). `iss`/`aud` set, separate `JWT_SIGNING_KEY` env (not the Django SECRET_KEY). Refresh 24 h, rotating + blacklist. In the browser the
+  `token_version` matches; the role is read from that row. Revocation is therefore immediate (ADR-007). It also reaches the live stream: the WebSocket ticket names the session, admission re-checks it, and an open stream re-checks it on every heartbeat (15 s) and closes with 4401 once the session ended or the account was deactivated. `iss`/`aud` set, separate `JWT_SIGNING_KEY` env (not the Django SECRET_KEY). Refresh 24 h, rotating + blacklist. In the browser the
   refresh token lives in an HttpOnly + Secure + `SameSite=Strict` cookie named `bayline_refresh`, set by Django itself and scoped to
-  `/api/auth` (ADR-016); the console reaches the API through a same-origin rewrite so the cookie is first party. Refresh and logout also
-  require an `X-Requested-With` header (a cross-site form cannot send it). Scripts opt in to the token in the body with
+  `/api/auth` (ADR-016); the console reaches the API through a same-origin rewrite so the cookie is first party. Refresh also
+  requires an `X-Requested-With` header (a cross-site form cannot send it). Logout does not: it can only sign the caller out, and `SameSite=Strict` already keeps the cookie off cross-site requests. Scripts opt in to the token in the body with
   `X-Token-Delivery: body`. The access token is only ever held in memory.
 - Machines: `Authorization: Device bl_<prefix8>_<secret>`. Store `key_prefix` + SHA-256 of the secret (secret is high-entropy,
   so a fast hash is correct). Lookup by prefix, compare with `hmac.compare_digest`. Show the key once at creation.
@@ -59,3 +59,10 @@ Strings that reach the audit `payload` are length-bounded; the payload JSON size
 Unauthenticated/forbidden matrix per endpoint; unknown-field rejection; oversized body; deep-nested JSON; trailing-newline
 and Unicode-digit identifier bypass attempts; duplicate/stale events; IDOR (command/ack for another junction); throttle returns 429;
 login error uniformity; refresh rotation and reuse rejection.
+
+## Client address and rate limits behind proxies
+Per-address limits trust `X-Forwarded-For` only as far as `TRUSTED_PROXY_COUNT` says (the Nth entry from the right). Behind Vercel then Render that is 2, and it is only right for
+traffic that really passes through both. The Render hostname is public, so a caller can reach it directly and then the entry at that position is one they chose: the per-address
+buckets (login per IP + email, `refresh`, `anon`) can be sidestepped by rotating it. Mitigations in place: `login_account` bounds guessing per account regardless of address, authenticated scopes are keyed by
+user or device and not by address, and passwords need 12+ characters and may not be common. Not possible with the free plans: authenticating the Vercel hop with a shared secret header. If you move to a plan with private
+networking or an edge that can inject a header, check that header and reject direct traffic.

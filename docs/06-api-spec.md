@@ -21,20 +21,28 @@ URLs are flat, id-based, at most two levels. Paths below are fixed by the assess
 Every response carries `X-Request-ID`.
 
 ## Roles and scopes
-VIEWER (reads) < OPERATOR (commands, simulation, ack, telemetry) < ADMIN (create junction). Device keys: `TELEMETRY`
-(telemetry only), `CONTROLLER` (ack only).
+VIEWER (read junctions, snapshots, history, the live stream, and manage their own account) < OPERATOR (commands, queue hold, simulation, ack,
+telemetry) < ADMIN (create and tune junctions, manage users and device keys). Device keys: `TELEMETRY` (telemetry only), `CONTROLLER` (ack only);
+a device is never admitted by role and has no read access. The role is read from the database on every request, so a demotion or deactivation applies at once.
+The complete caller x route table is enforced by `app/shared/tests/test_permission_matrix.py`.
 
 ## Auth
+Access token: 10 minutes, checked against the database on every request (the session exists, the account is active, `token_version` matches). Refresh token: HttpOnly
+`SameSite=Strict` cookie on `/api/auth` for browsers, or in the body when `X-Token-Delivery: body` is sent (Postman, scripts). Cookie-based calls need `X-Requested-With`.
 | Endpoint | Auth | Throttle | Notes |
 |---|---|---|---|
-| `POST /api/auth/login` `{email, password}` | none | `login` 5/min per IP+email | returns `{access, refresh}`; generic error on failure; constant work factor |
-| `POST /api/auth/refresh` `{refresh}` | none (token) | `refresh` 30/min per IP | rotates; old refresh blacklisted |
-| `POST /api/auth/logout` `{refresh}` | Bearer | `auth` | blacklists refresh |
-| `POST /api/auth/ws-ticket` | Bearer | `auth` | returns `{ticket, expires_in: 30}` |
-| `GET /api/auth/me` | Bearer | `read` | `{id, email, role}` |
+| `POST /api/auth/login` `{email, password}` | none | `login` | `{access, expires_in, user}` (+ `refresh` with `X-Token-Delivery: body`); one generic error for every failure; constant work factor; starts a session (one per device) |
+| `POST /api/auth/refresh` | refresh token (cookie or body) | `refresh` | rotates inside the same session; the old token is blacklisted; presenting an already-used token ends that sign-in (15 s grace for two tabs racing) |
+| `POST /api/auth/logout` `{refresh?, everywhere?}` | none (token) | `auth` | quiet for a plain sign-out; `everywhere: true` rotates `token_version`, deletes every session, and answers 401 `SESSION_EXPIRED` when there is no usable refresh token |
+| `GET /api/auth/me` | any role | `read` | `{id, email, role}` |
+| `GET /api/auth/sessions` | any role | `auth` | my signed-in devices, newest activity first, the current one marked |
+| `DELETE /api/auth/sessions/{id}` | any role | `auth` | sign one device out; 404 for a session that is not mine |
+| `POST /api/auth/password` `{current_password, new_password}` | any role | `login` | needs the current password; ends every session |
+| `POST /api/auth/ws-ticket` | any role | `auth` | `{ticket, expires_in: 30}` |
 
 ## Junctions
-**`GET /api/junctions`** VIEWER, scope `read`. List: `[{id, code, name, mode, controller_status, updated_at}]`. 2 queries max. No pagination needed (small), but cap 100.
+**`GET /api/junctions`** VIEWER, scope `read`. List: `[{id, code, name, mode, controller_status, updated_at}]`. Query: `search` (substring of code or name, wildcards are literal),
+`mode`, `controller_status`, `sort` (`code` default, `name`, `mode`, `updated_at`; prefix `-` for descending), `limit` (1-100, default 100). Unknown parameters and values -> 400.
 
 **`POST /api/junctions`** ADMIN, scope `junction_create` 10/min. Body:
 ```json
@@ -46,23 +54,31 @@ VIEWER (reads) < OPERATOR (commands, simulation, ack, telemetry) < ADMIN (create
 `timings` and `controller_mode` optional (defaults). 201 -> snapshot. Errors: 400 (invalid topology/timings, duplicate `code`).
 Validation: 2-8 groups; 1-8 directions per group; directions `[A-Z][A-Z0-9_]{0,7}` unique across groups; yellow >= 5, all_red >= 2.
 
+**`PATCH /api/junctions/{id}`** ADMIN, scope `junction_create`. Body (all optional): `name`, `controller_mode`, `timings` (any subset of the timing keys below plus
+`recall_seconds` and `presence_max_seconds`). Same bounds as create (yellow >= 5, all_red >= 2, `max_green > min_green`; `presence_max_seconds` is 0 = never, else 60-86400, default 1800). The topology
+(`phase_groups`) cannot be edited. Runs under the junction lock and is audited as `JUNCTION_UPDATED`. 200 -> snapshot; 400, 404, 503 `JUNCTION_BUSY`.
+
+**`PUT /api/junctions/{id}/queue-hold`** OPERATOR+, scope `command`. Body `{ttl_seconds?}` (60-14400, default 1800). Pauses ghost-vehicle expiry while the sensors are right but vehicles are really stuck
+(accident, roadworks); never changes a signal. Ends after the TTL or with `DELETE`; afterwards every vehicle gets a fresh expiry window. Audited as `QUEUE_HOLD_SET`. **`DELETE /api/junctions/{id}/queue-hold`** ends it now
+(no-op when none is active; `QUEUE_HOLD_RELEASED`).
+
 **`GET /api/junctions/{id}`** VIEWER. Snapshot (also pushed over WS):
 ```json
 { "id":"…","code":"A","name":"Junction A",
   "config":{"phase_groups":[{"name":"NS","directions":["N","S"]},{"name":"EW","directions":["E","W"]}],
-            "timings":{"yellow_seconds":5,"all_red_seconds":2,"min_green_seconds":5,"max_green_seconds":30,"ack_timeout_seconds":3},
+            "timings":{"yellow_seconds":5,"all_red_seconds":2,"min_green_seconds":5,"max_green_seconds":30,"ack_timeout_seconds":3,"recall_seconds":120,"presence_max_seconds":1800},
             "controller_mode":"AUTO"},
   "state":{"version":131,"mode":"AUTOMATIC","phase":"GREEN","active_group":"NS","target_group":null,
            "desired_signals":{"N":"GREEN","S":"GREEN","E":"RED","W":"RED"},
            "actual_signals":{"N":"GREEN","S":"GREEN","E":"RED","W":"RED"},
            "controller_status":"ONLINE","phase_started_at":"…","next_wakeup_at":"…",
-           "manual":{"group":null,"expires_at":null},"emergency":{"group":null},
+           "manual":{"group":null,"expires_at":null},"emergency":{"group":null},"queue_hold_until":null,
            "pending_command":null,
            "alerts":[{"code":"DESIRED_ACTUAL_MISMATCH","since":"…"}]},
   "queues":{"N":{"count":3,"weighted":9,"oldest_wait_seconds":12.4},"S":{"count":0,"weighted":0,"oldest_wait_seconds":0}},
   "server_time":"…" }
 ```
-`alerts` are derived by the selector (mismatch, pending ack overdue, controller offline, degraded, fail-safe). Budget: <= 3 queries.
+`alerts` are derived by the selector (mismatch, pending ack overdue, controller offline, degraded, fail-safe, `QUEUE_HOLD`). Budget: <= 3 queries.
 
 **`POST /api/junctions/{id}/commands`** OPERATOR+, scope `command` 30/min per user. Optional header `Idempotency-Key` (<= 64, `[A-Za-z0-9_-]`).
 ```json
@@ -73,10 +89,21 @@ Responses: `202` `{command_id, outcome:"ACCEPTED", state:{version, mode, phase}}
 same key returns the stored result with `replayed:true`; `409` with `TRANSITION_IN_PROGRESS` or `COMMAND_NOT_ALLOWED`
 (+ current `mode/phase/version` in `extra`); `404`; `400`; `503 JUNCTION_BUSY`. Clients NEVER send signal states.
 
-**`GET /api/junctions/{id}/history`** VIEWER, scope `read`. Query: `event_type` (repeatable), `direction`, `mode`, `from`, `to`
-(ISO-8601), `cursor` (last id), `limit` (1-200, default 50). Response:
+**`GET /api/junctions/{id}/history`** VIEWER, scope `read`. Query: `event_type` (repeatable), `direction`, `mode`, `actor_type` (`SYSTEM`, `OPERATOR`, `DEVICE`), `search` (substring of the event type, direction, actor id or payload text, e.g. a vehicle id; wildcards are literal), `since`, `until`
+(ISO-8601 with offset), `sort` (`newest` default, `oldest`), `cursor` (keyset: pass `next_cursor` back, same `sort`), `limit` (1-200, default 50). Response:
 `{items:[{id, occurred_at, event_type, direction, mode, actor_type, actor_id, correlation_id, state_version, payload}], next_cursor}`.
 2 queries max (junction existence + page). Unknown filter values -> 400. Entries are immutable.
+
+## Administration (ADMIN only)
+Small tables, so lists use `limit` (1-100) and `offset` pages: `{items, total, limit, offset}`. Writes use scope `admin_write`, reads `admin_read`.
+| Endpoint | Notes |
+|---|---|
+| `GET /api/users` | query: `search` (email), `role`, `is_active`, `sort` (`email`, `created_at`, `role`; `-` prefix descends), `limit`, `offset` |
+| `POST /api/users` `{email, password, role?}` | 201; password must pass the validators (min 12, not common); duplicate email (case-insensitive) -> 400 |
+| `PATCH /api/users/{id}` `{role?, is_active?, password?}` | any real change rotates `token_version` and deletes the user's sessions, so it applies at once. An administrator cannot change their own role, status or password here (409 `CANNOT_MODIFY_SELF`; own password: `/api/auth/password`) |
+| `GET /api/devices` | query: `search` (name), `scope`, `is_active`, `sort`, `limit`, `offset` |
+| `POST /api/devices` `{name, scope}` | 201; the plaintext key `bl_<prefix>_<secret>` is in this response ONLY and is stored hashed |
+| `PATCH /api/devices/{id}` `{name?, is_active?}` | deactivating revokes the key immediately |
 
 ## Telemetry
 **`POST /api/telemetry/events`** OPERATOR+ or Device(`TELEMETRY`), scope `telemetry` 600/min per principal.
@@ -121,6 +148,7 @@ edge, so there is no moment when twice the limit gets through.
 | Scope | Sustained | Burst | Used by |
 |---|---|---|---|
 | `login` | 5/min | 5 | login (per IP + email), password change |
+| `login_account` | 15/min | 15 | login, per account whatever the address (bounds guessing if the client address is forged, see docs/07) |
 | `refresh` | 30/min | 10 | token refresh |
 | `auth` | 60/min | 20 | logout, ws-ticket, sessions |
 | `read` | 300/min | 60 | all GETs for signed-in users |

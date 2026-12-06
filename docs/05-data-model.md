@@ -6,7 +6,8 @@ matters for safety. Prefer DB guarantees (Unique/Check/partial) over Python-only
 
 ## accounts
 **User** (custom, `AbstractBaseUser` + `PermissionsMixin`-free): `id` bigint PK, `email` (citext-like: lowercased on save,
-UNIQUE on `Lower(email)`), `password` (Argon2id), `role` (`VIEWER|OPERATOR|ADMIN`, CHECK), `is_active`, timestamps.
+UNIQUE on `Lower(email)`), `password` (Argon2id), `role` (`VIEWER|OPERATOR|ADMIN`, CHECK), `is_active`, `token_version` UUID (the kill switch: every token carries the value it was issued with, and a mismatch ends the sign-in; rotated by password change, sign-out-everywhere and any admin change to role, status or password), timestamps.
+**UserSession** (one sign-in on one device): `id` UUID PK (carried by both tokens as `sid`), `user` FK (CASCADE), `user_agent` (<= 200), `created_at`, `last_seen_at` (moves on refresh). Index `(user, last_seen_at DESC)`. Deleting a row signs that device out on its next request (ADR-007).
 **DeviceKey**: `id`, `name`, `scope` (`TELEMETRY|CONTROLLER`, CHECK), `key_prefix` (8 chars, UNIQUE), `key_hash` (sha256 hex of the
 secret part, UNIQUE), `is_active`, timestamps. No `last_used_at` writes on the hot path.
 SimpleJWT blacklist tables (`token_blacklist`) hold outstanding/blacklisted refresh tokens.
@@ -16,12 +17,12 @@ SimpleJWT blacklist tables (`token_blacklist`) hold outstanding/blacklisted refr
 `phase_groups` JSONB (ordered list of `{name, directions[]}`, validated), timings: `yellow_seconds` (CHECK >= 5),
 `all_red_seconds` (CHECK >= 2), `min_green_seconds`, `max_green_seconds`, `ack_timeout_seconds`,
 `starvation_threshold_seconds`, `max_wait_seconds`, `manual_ttl_default_seconds`, `emergency_timeout_seconds`,
-`max_degraded_retries` (default 2), `degraded_cooldown_seconds` (default 10), `ack_latency_ms` (default 300; only used by the
+`max_degraded_retries` (default 2), `degraded_cooldown_seconds` (default 10), `recall_seconds` (default 120, 0 = off), `presence_max_seconds` (default 1800; 0 = never expire waiting vehicles, else 60-86400, CHECK `junction_presence_range`; ADR-017), `ack_latency_ms` (default 300; only used by the
 simulated AUTO controller) (CHECKs for sane ranges, `max_green > min_green`), `controller_mode` (`AUTO|MANUAL`), `is_active`, timestamps.
 **JunctionState** (1:1 with Junction, PK = `junction_id`; THE LOCK TARGET): `mode`, `phase`, `active_group` (nullable),
 `target_group` (nullable), `desired_signals` JSONB, `actual_signals` JSONB, `controller_status`, `phase_started_at`,
 `next_wakeup_at` (nullable), `manual_group`, `manual_expires_at`, `emergency_group`, `emergency_started_at`,
-`degraded_retries`, `degraded_reason`, `mode_since` (when the current mode was entered; alerts report this, because `updated_at` moves on every sensor event), `version` bigint (increment per state change), `updated_at`.
+`degraded_retries`, `degraded_reason`, `queue_hold_until` (nullable; while in the future ghost-vehicle expiry is paused, set by the operator hold), `mode_since` (when the current mode was entered; alerts report this, because `updated_at` moves on every sensor event), `version` bigint (increment per state change), `updated_at`.
 Constraints: CHECK mode in (...); CHECK phase in (...); CHECK `phase = 'ALL_RED' OR active_group IS NOT NULL`.
 Index: partial `(next_wakeup_at) WHERE next_wakeup_at IS NOT NULL` (ticker lookup stays cheap at any junction count).
 **ControllerCommand** (outbox): `id` bigint PK, `junction` FK, `kind` (`SET_SIGNALS`), `desired_signals` JSONB, `desired_phase`,
