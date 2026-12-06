@@ -55,8 +55,6 @@ def api_exception_handler(exc, context):
         exc = drf.ValidationError(detail=exc.message_dict if hasattr(exc, "message_dict") else exc.messages)
     if isinstance(exc, Http404):
         exc = drf.NotFound()
-    if isinstance(exc, RecursionError):  # absurdly nested JSON: a client error, never a crash
-        return error_response(code="VALIDATION_ERROR", message="The JSON body is too deeply nested.", status_code=400)
     if isinstance(exc, drf.ParseError):
         return error_response(code="VALIDATION_ERROR", message="The body is not valid JSON.", status_code=400)
     if isinstance(exc, drf.ValidationError):

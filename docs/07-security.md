@@ -24,7 +24,7 @@ Principle: secure by default; never trust client input; fail closed; the databas
 | Brute force / credential stuffing | `login` throttle per IP+email, generic errors, Argon2id; optional temporary lockout is NOT built (YAGNI), document as next step |
 | Regex bypass / ReDoS | Prefer enums, `UUIDField`, `ChoiceField` over regex. Where regex is needed: `re.fullmatch` (never `match`/`$`, which allow a trailing newline), ASCII classes `[0-9A-Za-z]` (never `\d`/`\w` on Unicode), anchored, no nested quantifiers, and a length check BEFORE the regex |
 | Oversized input | `DATA_UPLOAD_MAX_MEMORY_SIZE = 16 KB`; every CharField `max_length`; list/collection caps; `limit <= 200`; WS message <= 16 KB; `JSONParser` only |
-| Deeply nested JSON | `RecursionError`/parse errors mapped to `400` by the exception handler (never a 500 or crash) |
+| Deeply nested JSON | The 16 KB body cap bounds it; Python 3.12's parser handles that depth, and strict serializers reject the wrong type with `400` (tested with a 14 KB nest). No code on the request path recurses over client data. An earlier `RecursionError -> 400` branch was removed: nothing could reach it, and it would have mislabelled a server bug as a client error |
 | Mass assignment | `StrictInputSerializer` rejects unknown keys; input serializers list fields explicitly; never `ModelSerializer` with `__all__` for writes |
 | IDOR | Junction ids are UUIDs; every junction-scoped query filters by the authorized id; role checks on every endpoint; command/ack lookups are scoped to the `junction_id` in the same request |
 | Replay / double submit | `event_id` uniqueness, `Idempotency-Key`, command ack idempotency, short-lived WS ticket |

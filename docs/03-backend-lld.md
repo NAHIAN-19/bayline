@@ -65,7 +65,7 @@ No session/CSRF/auth/messages middleware (ADR-015). DRF authenticates.
 | `ImmutableModel` | `save()` on an existing row and `delete()` raise `ImmutableRecordError` | subclass for the audit log |
 | `APIResponse` | the single response envelope (take clubverse's shape) | one place to change the shape |
 | `ApplicationError` + subclasses | `code`, `message`, `http_status`, `extra`; raised by services/domain mappers | add subclasses, handler stays unchanged |
-| `exception_handler` | maps ApplicationError, DRF, Django, `RecursionError`, anything else to `APIResponse`; never leaks internals; logs unexpected errors with the request id | new error types only need an `ApplicationError` subclass |
+| `exception_handler` | maps ApplicationError, DRF, Django, connection-level database errors (503 + `Retry-After`), anything else (500, with the request id) to `APIResponse`; never leaks internals; logs unexpected errors with the request id | new error types only need an `ApplicationError` subclass |
 | `StrictInputSerializer` | rejects unknown keys (blocks mass-assignment smuggling) | base for every input serializer |
 | `validators` | ASCII-only `fullmatch` validators, bounded ints, aware-datetime window | compose |
 | `KeysetPagination` | id-cursor pagination, `limit` cap | subclass per resource |
