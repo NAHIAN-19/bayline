@@ -73,9 +73,12 @@ POLICY: dict[tuple[str, str], Rule] = {
     ("GET", "api/users"): users("ADMIN"),
     ("POST", "api/users"): users("ADMIN"),
     ("PATCH", "api/users/<int:user_id>"): users("ADMIN"),
+    ("POST", "api/users/<int:user_id>/sign-out"): users("ADMIN"),
+    ("GET", "api/audit-log"): users("ADMIN"),
     ("GET", "api/devices"): users("ADMIN"),
     ("POST", "api/devices"): users("ADMIN"),
     ("PATCH", "api/devices/<int:device_id>"): users("ADMIN"),
+    ("POST", "api/devices/<int:device_id>/rotate-key"): users("ADMIN"),
 }
 
 

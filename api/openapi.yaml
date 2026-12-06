@@ -70,6 +70,111 @@ info:
     | Server crash mid-transition | on restart the junction goes DEGRADED(RECOVERY) and re-asserts ALL_RED before resuming; no conflicting green is ever sent |
     | Database unreachable | `503`, state unchanged; commands leave only after the database commit (outbox) |
 paths:
+  /api/audit-log:
+    get:
+      operationId: admin_audit_list
+      description: 'ADMIN only. Every change to accounts, device keys and junctions,
+        newest first: who did it, to what, and the old and new values. Append-only.
+        Search matches the target (email, device name, junction code), the actor''s
+        email or the action. Junction signal history is separate: `GET /api/junctions/{id}/history`.'
+      summary: Who changed what (administrative audit log)
+      parameters:
+      - in: query
+        name: action
+        schema:
+          type: string
+          enum:
+          - DEVICE_CREATED
+          - DEVICE_KEY_ROTATED
+          - DEVICE_UPDATED
+          - JUNCTION_CREATED
+          - JUNCTION_STATUS_CHANGED
+          - JUNCTION_UPDATED
+          - USER_CREATED
+          - USER_SIGNED_OUT
+          - USER_UPDATED
+      - in: query
+        name: actor_id
+        schema:
+          type: integer
+        description: The administrator or operator who acted.
+      - in: query
+        name: from
+        schema:
+          type: string
+        description: ISO-8601 with offset. Inclusive.
+      - in: query
+        name: limit
+        schema:
+          type: integer
+        description: 1-100, default 50.
+      - in: query
+        name: offset
+        schema:
+          type: integer
+        description: Rows to skip, default 0.
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Case-insensitive substring of the target, actor email or action.
+      - in: query
+        name: sort
+        schema:
+          type: string
+          enum:
+          - newest
+          - oldest
+        description: Default `newest`.
+      - in: query
+        name: target_type
+        schema:
+          type: string
+          enum:
+          - DEVICE
+          - JUNCTION
+          - USER
+      - in: query
+        name: to
+        schema:
+          type: string
+        description: ISO-8601 with offset. Inclusive.
+      tags:
+      - Administration
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminAuditEnvelope'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
   /api/auth/login:
     post:
       operationId: auth_login_create
@@ -671,6 +776,57 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+  /api/devices/{device_id}/rotate-key:
+    post:
+      operationId: devices_rotate_key
+      description: 'ADMIN only. Use it when a key leaked or someone who knew it left.
+        The old key stops working at once and the new one is returned ONCE, in this
+        response (only its hash is stored). The device keeps its name, scope and history;
+        a revoked device stays revoked. Put the new key on the device straight away:
+        until then it gets 401. Recorded in the audit log (never the key).'
+      summary: Replace a device's key
+      parameters:
+      - in: path
+        name: device_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Administration
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceKeyRotatedEnvelope'
           description: ''
         '401':
           content:
@@ -1768,6 +1924,63 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
+  /api/users/{user_id}/sign-out:
+    post:
+      operationId: users_sign_out
+      description: 'ADMIN only. Ends every sign-in of that person at once: their access
+        tokens stop working on the very next request and their open live streams close.
+        The account stays active, so they can sign in again (to lock them out as well,
+        deactivate the account). Not for your own account (`409 CANNOT_MODIFY_SELF`).
+        Recorded in the audit log.'
+      summary: Sign a user out of every device
+      parameters:
+      - in: path
+        name: user_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Administration
+      security:
+      - BearerAuth: []
+      - DeviceKey: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserSignedOutEnvelope'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
 components:
   schemas:
     AckEnvelope:
@@ -1822,6 +2035,39 @@ components:
         * `NACKED` - NACKED
         * `TIMED_OUT` - TIMED_OUT
         * `SUPERSEDED` - SUPERSEDED
+    ActionEnum:
+      enum:
+      - USER_CREATED
+      - USER_UPDATED
+      - USER_SIGNED_OUT
+      - DEVICE_CREATED
+      - DEVICE_UPDATED
+      - DEVICE_KEY_ROTATED
+      - JUNCTION_CREATED
+      - JUNCTION_UPDATED
+      - JUNCTION_STATUS_CHANGED
+      type: string
+      description: |-
+        * `USER_CREATED` - User Created
+        * `USER_UPDATED` - User Updated
+        * `USER_SIGNED_OUT` - User Signed Out
+        * `DEVICE_CREATED` - Device Created
+        * `DEVICE_UPDATED` - Device Updated
+        * `DEVICE_KEY_ROTATED` - Device Key Rotated
+        * `JUNCTION_CREATED` - Junction Created
+        * `JUNCTION_UPDATED` - Junction Updated
+        * `JUNCTION_STATUS_CHANGED` - Junction Status Changed
+    ActorOut:
+      type: object
+      properties:
+        id:
+          type: integer
+        email:
+          type: string
+          format: email
+      required:
+      - email
+      - id
     ActorTypeEnum:
       enum:
       - SYSTEM
@@ -1832,6 +2078,80 @@ components:
         * `SYSTEM` - SYSTEM
         * `OPERATOR` - OPERATOR
         * `DEVICE` - DEVICE
+    AdminAuditEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/AdminAuditPage'
+      required:
+      - data
+      - message
+    AdminAuditItem:
+      type: object
+      properties:
+        id:
+          type: integer
+        occurred_at:
+          type: string
+          format: date-time
+        action:
+          $ref: '#/components/schemas/ActionEnum'
+        target_type:
+          $ref: '#/components/schemas/TargetTypeEnum'
+        target_id:
+          type: string
+        target_label:
+          type: string
+          description: The email, device name or junction code at the time of the
+            change.
+        detail:
+          type: object
+          additionalProperties: {}
+          description: 'What changed, as `{field: {from, to}}` under `changes`. Passwords
+            and keys are never recorded; a password reset appears as the word `reset`.'
+        correlation_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The X-Request-ID of the request, to find it in the logs.
+        actor:
+          allOf:
+          - $ref: '#/components/schemas/ActorOut'
+          nullable: true
+          description: Null when the system did it.
+      required:
+      - action
+      - actor
+      - correlation_id
+      - detail
+      - id
+      - occurred_at
+      - target_id
+      - target_label
+      - target_type
+    AdminAuditPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminAuditItem'
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+      required:
+      - items
+      - limit
+      - offset
+      - total
     AlertOut:
       type: object
       properties:
@@ -2106,6 +2426,19 @@ components:
       - key_prefix
       - name
       - scope
+    DeviceKeyRotatedEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/DeviceCreated'
+      required:
+      - data
+      - message
     DeviceListEnvelope:
       type: object
       properties:
@@ -2974,6 +3307,16 @@ components:
       - queue_hold_until
       - target_group
       - version
+    TargetTypeEnum:
+      enum:
+      - USER
+      - DEVICE
+      - JUNCTION
+      type: string
+      description: |-
+        * `USER` - User
+        * `DEVICE` - Device
+        * `JUNCTION` - Junction
     TelemetryCreatedEnvelope:
       type: object
       properties:
@@ -3336,6 +3679,27 @@ components:
       - limit
       - offset
       - total
+    UserSignOutOutput:
+      type: object
+      properties:
+        sessions_ended:
+          type: integer
+          description: Devices that were signed in and are now signed out.
+      required:
+      - sessions_ended
+    UserSignedOutEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          default: true
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/UserSignOutOutput'
+      required:
+      - data
+      - message
     UserUpdatedEnvelope:
       type: object
       properties:

@@ -1,6 +1,13 @@
 from django.urls import path
 
-from .apis.admin_apis import DeviceDetailApi, DevicesApi, UserDetailApi, UsersApi
+from .apis.admin_apis import (
+    DeviceDetailApi,
+    DeviceRotateKeyApi,
+    DevicesApi,
+    UserDetailApi,
+    UsersApi,
+    UserSignOutApi,
+)
 from .apis.auth_apis import (
     LoginApi,
     LogoutApi,
@@ -23,6 +30,8 @@ urlpatterns = [
     path("auth/sessions/<uuid:session_id>", SessionDetailApi.as_view()),
     path("users", UsersApi.as_view()),
     path("users/<int:user_id>", UserDetailApi.as_view()),
+    path("users/<int:user_id>/sign-out", UserSignOutApi.as_view()),
     path("devices", DevicesApi.as_view()),
     path("devices/<int:device_id>", DeviceDetailApi.as_view()),
+    path("devices/<int:device_id>/rotate-key", DeviceRotateKeyApi.as_view()),
 ]

@@ -17,7 +17,8 @@ from django.db import IntegrityError, OperationalError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from app.audit.models import AuditLog
+from app.audit.models import AdminAction, AdminTarget, AuditLog
+from app.audit.services import admin_action_record
 from app.shared.exceptions import Conflict, NotFound, ServiceBusy, ValidationFailed
 from app.shared.permissions import Principal
 
@@ -305,6 +306,15 @@ def junction_create(
                 state_version=0,
                 payload={"code": junction.code, "groups": [g.name for g in groups]},
             )
+            admin_action_record(
+                actor=actor,
+                action=AdminAction.JUNCTION_CREATED,
+                target_type=AdminTarget.JUNCTION,
+                target_id=junction.pk,
+                target_label=junction.code,
+                detail={"name": junction.name, "groups": [g.name for g in groups]},
+                correlation_id=correlation_id,
+            )
     except IntegrityError:
         raise ValidationFailed(fields={"code": ["A junction with this code already exists."]}) from None
     return selectors.snapshot_build(junction, JunctionState.objects.get(pk=junction.pk), [], now)
@@ -341,6 +351,15 @@ def junction_update(
             JunctionState.objects.filter(pk=lk.junction.pk).filter(
                 Q(queue_hold_until__isnull=True) | Q(queue_hold_until__lt=now)
             ).update(queue_hold_until=now)
+        admin_action_record(
+            actor=actor,
+            action=AdminAction.JUNCTION_UPDATED,
+            target_type=AdminTarget.JUNCTION,
+            target_id=lk.junction.pk,
+            target_label=lk.junction.code,
+            detail={"changes": diff},
+            correlation_id=correlation_id,
+        )
         apply_result(
             lk,
             StepResult(lk.state, (), None),
@@ -423,6 +442,7 @@ def junction_status_set(
             raise NotFound("Junction not found.")
         if lk.junction.status == status:
             return selectors.junction_snapshot_get(lk.junction.pk, now)
+        was = lk.junction.status
         if status == JunctionStatus.OUT_OF_SERVICE:
             Junction.objects.filter(pk=lk.junction.pk).update(
                 status=status, status_reason=reason, status_changed_at=now, updated_at=now
@@ -442,6 +462,15 @@ def junction_status_set(
                     lk.state
                 )  # not safe to resume yet: an operator does it once the controller confirms
             spec = AuditSpec(AuditEvent.JUNCTION_IN_SERVICE, None, {})
+        admin_action_record(
+            actor=actor,
+            action=AdminAction.JUNCTION_STATUS_CHANGED,
+            target_type=AdminTarget.JUNCTION,
+            target_id=lk.junction.pk,
+            target_label=lk.junction.code,
+            detail={"from": was, "to": status, **({"reason": reason} if reason else {})},
+            correlation_id=correlation_id,
+        )
         apply_result(lk, result, now=now, actor=actor, correlation_id=correlation_id, audit=[spec], force_bump=True)
         return selectors.junction_snapshot_get(lk.junction.pk, now)
 

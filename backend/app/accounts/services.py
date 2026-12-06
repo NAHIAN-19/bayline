@@ -19,6 +19,8 @@ from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from app.audit.models import AdminAction, AdminTarget
+from app.audit.services import admin_action_record
 from app.shared.exceptions import Conflict, NotFound, Unauthenticated, ValidationFailed
 from app.shared.permissions import ROLE_RANK, Principal
 
@@ -230,72 +232,171 @@ def device_key_create(*, name: str, scope: str) -> tuple[DeviceKey, str]:
 
 
 # ------------------------------------------------------------------------------------------- administration
-def user_create(*, email: str, password: str, role: str) -> User:
+def _must_not_be_self(actor: Principal, user_id: int) -> None:
+    if user_id == actor.id:
+        raise Conflict(
+            "You cannot do this to your own account here. Ask another administrator (own password: /api/auth/password, "
+            "own sign-out: /api/auth/logout).",
+            code="CANNOT_MODIFY_SELF",
+        )
+
+
+def user_create(*, actor: Principal, email: str, password: str, role: str, correlation_id: str | None = None) -> User:
     _validate_new_password(password)
     try:
         with transaction.atomic():
             user = User.objects.create_user(email=email, password=password, role=role)
+            admin_action_record(
+                actor=actor,
+                action=AdminAction.USER_CREATED,
+                target_type=AdminTarget.USER,
+                target_id=user.pk,
+                target_label=user.email,
+                detail={"role": role},
+                correlation_id=correlation_id,
+            )
     except IntegrityError:
         raise ValidationFailed(fields={"email": ["An account with this email already exists."]}) from None
     except DjangoValidationError as exc:  # model validation runs the unique constraint first
         if "uniq_user_email_lower" in str(exc):
             raise ValidationFailed(fields={"email": ["An account with this email already exists."]}) from None
         raise ValidationFailed(fields=exc.message_dict) from None
-    logger.info("user_created", extra={"user": user.pk, "role": role})
+    logger.info("user_created", extra={"user": user.pk, "role": role, "by": actor.id})
     return user
 
 
 def user_update(
-    *, actor: Principal, user_id: int, role: str | None, is_active: bool | None, password: str | None
+    *,
+    actor: Principal,
+    user_id: int,
+    role: str | None,
+    is_active: bool | None,
+    password: str | None,
+    correlation_id: str | None = None,
 ) -> User:
     """ADMIN edit. Anything that changes what a person may do ends their sessions at once (token_version rotates).
     An administrator cannot lock themselves out: their own role and status are not editable here."""
     user = User.objects.filter(pk=user_id).first()
     if user is None:
         raise NotFound("User not found.")
-    if user.pk == actor.id and (role is not None or is_active is not None or password is not None):
-        raise Conflict(
-            "You cannot change your own role or status, or reset your own password here. Ask another administrator "
-            "(password: use /api/auth/password).",
-            code="CANNOT_MODIFY_SELF",
-        )
-    changed = []
+    if role is not None or is_active is not None or password is not None:
+        _must_not_be_self(actor, user.pk)
+    changes: dict = {}
     if role is not None and role != user.role:
+        changes["role"] = {"from": user.role, "to": role}
         user.role = role
-        changed.append("role")
     if is_active is not None and is_active != user.is_active:
+        changes["is_active"] = {"from": user.is_active, "to": is_active}
         user.is_active = is_active
-        changed.append("is_active")
     if password is not None:
         _validate_new_password(password, user)
         user.set_password(password)
-        changed.append("password")
-    if changed:
-        user.save(update_fields=[*changed, "updated_at"])
-        user_sign_out_everywhere(user_id=user.pk)
-        logger.info("user_updated", extra={"user": user.pk, "by": actor.id, "changed": changed})
+        changes["password"] = "reset"  # the fact, never the value
+    if changes:
+        with transaction.atomic():
+            user.save(update_fields=[*changes, "updated_at"])
+            user_sign_out_everywhere(user_id=user.pk)
+            admin_action_record(
+                actor=actor,
+                action=AdminAction.USER_UPDATED,
+                target_type=AdminTarget.USER,
+                target_id=user.pk,
+                target_label=user.email,
+                detail={"changes": changes},
+                correlation_id=correlation_id,
+            )
+        logger.info("user_updated", extra={"user": user.pk, "by": actor.id, "changed": sorted(changes)})
         user.refresh_from_db()
     return user
 
 
-def device_create(*, name: str, scope: str) -> tuple[DeviceKey, str]:
-    device, plaintext = device_key_create(name=name, scope=scope)
-    logger.info("device_created", extra={"device": device.pk, "scope": scope})
+def user_sign_out(*, actor: Principal, user_id: int, correlation_id: str | None = None) -> int:
+    """ADMIN ends every sign-in of one person (a lost laptop, a shared password, a suspicion). The account stays usable.
+    Returns how many devices were signed out."""
+    user = User.objects.filter(pk=user_id).first()
+    if user is None:
+        raise NotFound("User not found.")
+    _must_not_be_self(actor, user.pk)
+    with transaction.atomic():
+        ended = UserSession.objects.filter(user_id=user.pk).count()
+        user_sign_out_everywhere(user_id=user.pk)
+        admin_action_record(
+            actor=actor,
+            action=AdminAction.USER_SIGNED_OUT,
+            target_type=AdminTarget.USER,
+            target_id=user.pk,
+            target_label=user.email,
+            detail={"sessions_ended": ended},
+            correlation_id=correlation_id,
+        )
+    logger.info("user_signed_out", extra={"user": user.pk, "by": actor.id, "sessions": ended})
+    return ended
+
+
+def device_create(
+    *, actor: Principal, name: str, scope: str, correlation_id: str | None = None
+) -> tuple[DeviceKey, str]:
+    with transaction.atomic():
+        device, plaintext = device_key_create(name=name, scope=scope)
+        admin_action_record(
+            actor=actor,
+            action=AdminAction.DEVICE_CREATED,
+            target_type=AdminTarget.DEVICE,
+            target_id=device.pk,
+            target_label=device.name,
+            detail={"scope": scope},
+            correlation_id=correlation_id,
+        )
+    logger.info("device_created", extra={"device": device.pk, "scope": scope, "by": actor.id})
     return device, plaintext
 
 
-def device_update(*, device_id: int, name: str | None, is_active: bool | None) -> DeviceKey:
+def device_update(
+    *, actor: Principal, device_id: int, name: str | None, is_active: bool | None, correlation_id: str | None = None
+) -> DeviceKey:
     device = DeviceKey.objects.filter(pk=device_id).first()
     if device is None:
         raise NotFound("Device not found.")
-    fields = []
+    changes: dict = {}
     if name is not None and name != device.name:
+        changes["name"] = {"from": device.name, "to": name}
         device.name = name
-        fields.append("name")
     if is_active is not None and is_active != device.is_active:
+        changes["is_active"] = {"from": device.is_active, "to": is_active}
         device.is_active = is_active
-        fields.append("is_active")
-    if fields:
-        device.save(update_fields=[*fields, "updated_at"])
-        logger.info("device_updated", extra={"device": device.pk, "changed": fields})
+    if changes:
+        with transaction.atomic():
+            device.save(update_fields=[*changes, "updated_at"])
+            admin_action_record(
+                actor=actor,
+                action=AdminAction.DEVICE_UPDATED,
+                target_type=AdminTarget.DEVICE,
+                target_id=device.pk,
+                target_label=device.name,
+                detail={"changes": changes},
+                correlation_id=correlation_id,
+            )
+        logger.info("device_updated", extra={"device": device.pk, "by": actor.id, "changed": sorted(changes)})
     return device
+
+
+def device_key_rotate(*, actor: Principal, device_id: int, correlation_id: str | None = None) -> tuple[DeviceKey, str]:
+    """Replace a device's key in place (it leaked, or a person who knew it left). The old key stops working at once; the
+    device keeps its name, scope and history. The new key is returned once and only its hash is stored."""
+    plaintext, prefix, key_hash = new_device_key()
+    with transaction.atomic():
+        device = DeviceKey.objects.select_for_update().filter(pk=device_id).first()
+        if device is None:
+            raise NotFound("Device not found.")
+        device.key_prefix, device.key_hash = prefix, key_hash
+        device.save(update_fields=["key_prefix", "key_hash", "updated_at"])
+        admin_action_record(
+            actor=actor,
+            action=AdminAction.DEVICE_KEY_ROTATED,
+            target_type=AdminTarget.DEVICE,
+            target_id=device.pk,
+            target_label=device.name,
+            correlation_id=correlation_id,
+        )
+    logger.info("device_key_rotated", extra={"device": device.pk, "by": actor.id})
+    return device, plaintext

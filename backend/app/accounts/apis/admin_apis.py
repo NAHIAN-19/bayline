@@ -8,7 +8,7 @@ from app.accounts.models import DeviceScope, Role
 from app.shared.apis import BaseApi
 from app.shared.docs import errors, ok
 from app.shared.listing import ListQuery, parse_query, sort_choices
-from app.shared.permissions import principal_of
+from app.shared.permissions import correlation_of, principal_of
 from app.shared.serializers import StrictInputSerializer
 
 TAG = "Administration"
@@ -100,9 +100,10 @@ class UsersApi(BaseApi):
     def post(self, request):
         data = self.CreateInput(data=request.data)
         data.is_valid(raise_exception=True)
-        return self.respond(
-            _user_dict(services.user_create(**data.validated_data)), message="User created.", status_code=201
+        user = services.user_create(
+            actor=principal_of(request), correlation_id=correlation_of(request), **data.validated_data
         )
+        return self.respond(_user_dict(user), message="User created.", status_code=201)
 
 
 class UserDetailApi(BaseApi):
@@ -141,8 +142,33 @@ class UserDetailApi(BaseApi):
             role=v.get("role"),
             is_active=v.get("is_active"),
             password=v.get("password"),
+            correlation_id=correlation_of(request),
         )
         return self.respond(_user_dict(user), message="User updated.")
+
+
+class UserSignOutApi(BaseApi):
+    required_role = "ADMIN"
+    throttle_scope = "admin_write"
+
+    class OutputSerializer(serializers.Serializer):
+        sessions_ended = serializers.IntegerField(help_text="Devices that were signed in and are now signed out.")
+
+    @extend_schema(
+        tags=[TAG],
+        operation_id="users_sign_out",
+        summary="Sign a user out of every device",
+        description="ADMIN only. Ends every sign-in of that person at once: their access tokens stop working on the very next "
+        "request and their open live streams close. The account stays active, so they can sign in again (to lock them out "
+        "as well, deactivate the account). Not for your own account (`409 CANNOT_MODIFY_SELF`). Recorded in the audit log.",
+        request=None,
+        responses={200: ok(OutputSerializer, "UserSignedOutEnvelope"), **errors(401, 403, 404, 409, 429)},
+    )
+    def post(self, request, user_id):
+        ended = services.user_sign_out(
+            actor=principal_of(request), user_id=user_id, correlation_id=correlation_of(request)
+        )
+        return self.respond({"sessions_ended": ended}, message="User signed out.")
 
 
 # ------------------------------------------------------------------------------------------------- devices
@@ -226,7 +252,9 @@ class DevicesApi(BaseApi):
     def post(self, request):
         data = self.CreateInput(data=request.data)
         data.is_valid(raise_exception=True)
-        device, key = services.device_create(**data.validated_data)
+        device, key = services.device_create(
+            actor=principal_of(request), correlation_id=correlation_of(request), **data.validated_data
+        )
         return self.respond({**_device_dict(device), "key": key}, message="Device key created.", status_code=201)
 
 
@@ -258,6 +286,31 @@ class DeviceDetailApi(BaseApi):
         data = self.UpdateInput(data=request.data)
         data.is_valid(raise_exception=True)
         device = services.device_update(
-            device_id=device_id, **{k: data.validated_data.get(k) for k in ("name", "is_active")}
+            actor=principal_of(request),
+            device_id=device_id,
+            correlation_id=correlation_of(request),
+            **{k: data.validated_data.get(k) for k in ("name", "is_active")},
         )
         return self.respond(_device_dict(device), message="Device key updated.")
+
+
+class DeviceRotateKeyApi(BaseApi):
+    required_role = "ADMIN"
+    throttle_scope = "admin_write"
+
+    @extend_schema(
+        tags=[TAG],
+        operation_id="devices_rotate_key",
+        summary="Replace a device's key",
+        description="ADMIN only. Use it when a key leaked or someone who knew it left. The old key stops working at once and "
+        "the new one is returned ONCE, in this response (only its hash is stored). The device keeps its name, scope and history; "
+        "a revoked device stays revoked. Put the new key on the device straight away: until then it gets 401. Recorded in "
+        "the audit log (never the key).",
+        request=None,
+        responses={200: ok(DeviceCreated, "DeviceKeyRotatedEnvelope"), **errors(401, 403, 404, 429)},
+    )
+    def post(self, request, device_id):
+        device, key = services.device_key_rotate(
+            actor=principal_of(request), device_id=device_id, correlation_id=correlation_of(request)
+        )
+        return self.respond({**_device_dict(device), "key": key}, message="Device key replaced.")

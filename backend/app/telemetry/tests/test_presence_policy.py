@@ -6,6 +6,7 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 
+from app.accounts.models import User
 from app.audit.models import AuditLog
 from app.junctions import services as junction_services
 from app.junctions.models import JunctionState
@@ -142,12 +143,14 @@ def test_settle_green_still_works_with_the_new_columns(junction):
     assert settle_green(junction).mode == "AUTOMATIC"
 
 
-ADMIN = Principal("user", 1, role="ADMIN")
+def _admin():
+    user, _ = User.objects.get_or_create(email="tuner@example.com", defaults={"role": "ADMIN", "password": "x"})
+    return Principal("user", user.pk, role="ADMIN")
 
 
 def tighten(junction, seconds, *, now):
     return junction_services.junction_update(
-        actor=ADMIN,
+        actor=_admin(),
         junction_id=junction.pk,
         payload={"timings": {"presence_max_seconds": seconds}},
         correlation_id=None,
@@ -173,7 +176,7 @@ def test_changing_the_limit_does_not_cut_an_active_hold_short(client, bearer):
     arrive(client, bearer("OPERATOR"), j)
     start = timezone.now()
     junction_services.junction_queue_hold_set(
-        actor=ADMIN, junction_id=j.pk, ttl_seconds=3600, correlation_id=None, now=start
+        actor=_admin(), junction_id=j.pk, ttl_seconds=3600, correlation_id=None, now=start
     )
     held_until = JunctionState.objects.get(pk=j.pk).queue_hold_until
     tighten(j, 120, now=start + timedelta(seconds=10))
