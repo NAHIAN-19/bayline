@@ -6,7 +6,6 @@ INSTALLED_APPS = [
     "channels",
     "rest_framework",
     "corsheaders",
-    "django_filters",
     "drf_spectacular",
     "rest_framework_simplejwt.token_blacklist",
     "app.shared",

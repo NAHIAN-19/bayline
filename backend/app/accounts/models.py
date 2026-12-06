@@ -14,9 +14,6 @@ class Role(models.TextChoices):
     ADMIN = "ADMIN"
 
 
-ROLE_RANK = {Role.VIEWER: 1, Role.OPERATOR: 2, Role.ADMIN: 3}
-
-
 class UserManager(BaseUserManager):
     use_in_migrations = True
 

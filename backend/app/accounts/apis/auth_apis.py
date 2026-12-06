@@ -1,0 +1,196 @@
+from drf_spectacular.utils import OpenApiExample, OpenApiParameter, extend_schema
+from rest_framework import serializers
+
+from app.accounts import selectors, services
+from app.accounts.cookies import REFRESH_COOKIE, clear_refresh_cookie, set_refresh_cookie
+from app.shared.apis import BaseApi, PublicApi
+from app.shared.docs import errors, ok
+from app.shared.exceptions import Unauthenticated
+from app.shared.permissions import principal_of
+from app.shared.serializers import StrictInputSerializer
+from app.shared.throttles import LoginThrottle
+
+TAG = "Auth"
+BODY_DELIVERY_HEADER = OpenApiParameter(
+    "X-Token-Delivery",
+    str,
+    OpenApiParameter.HEADER,
+    required=False,
+    enum=["body"],
+    description="Browsers omit this: the refresh token then travels only in an HttpOnly cookie and page scripts never see it. "
+    "Non-browser clients (Postman, scripts) send `body` to receive the refresh token in the JSON response and to send it "
+    "back in the request body.",
+)
+CSRF_HEADER = OpenApiParameter(
+    "X-Requested-With",
+    str,
+    OpenApiParameter.HEADER,
+    required=False,
+    description="Required (any value) when the refresh token comes from the cookie. A custom header cannot be sent cross-site "
+    "without a CORS preflight, which closes the CSRF door on cookie-authenticated calls.",
+)
+
+
+class UserOutput(serializers.Serializer):
+    id = serializers.IntegerField()
+    email = serializers.EmailField()
+    role = serializers.ChoiceField(choices=["VIEWER", "OPERATOR", "ADMIN"])
+
+
+class TokenOutput(serializers.Serializer):
+    access = serializers.CharField(
+        help_text="JWT, 10 minutes. Send as `Authorization: Bearer <access>`. Carries a `role` claim."
+    )
+    expires_in = serializers.IntegerField(help_text="Access token lifetime in seconds.")
+    refresh = serializers.CharField(required=False, help_text="Only present when `X-Token-Delivery: body` was sent.")
+    user = UserOutput()
+
+
+def _token_payload(issued: services.IssuedTokens, *, body: bool) -> dict:
+    data = {
+        "access": issued.access,
+        "expires_in": issued.expires_in,
+        "user": {"id": issued.user.pk, "email": issued.user.email, "role": issued.user.role},
+    }
+    if body:
+        data["refresh"] = issued.refresh
+    return data
+
+
+def _wants_body(request) -> bool:
+    return request.headers.get("X-Token-Delivery") == "body"
+
+
+def _finish(api, request, issued, message):
+    body = _wants_body(request)
+    response = api.respond(_token_payload(issued, body=body), message=message)
+    if not body:
+        set_refresh_cookie(response, issued.refresh)
+    return response
+
+
+class LoginApi(PublicApi):
+    throttle_scope = "login"
+    throttle_classes = [LoginThrottle]
+
+    class InputSerializer(StrictInputSerializer):
+        email = serializers.EmailField(max_length=254)
+        password = serializers.CharField(max_length=128, trim_whitespace=False, write_only=True)
+
+    @extend_schema(
+        tags=[TAG],
+        summary="Sign in",
+        description="Exchanges email and password for a 10-minute access token. The refresh token is set as an HttpOnly, "
+        "SameSite=Strict cookie scoped to `/api/auth` (browsers) or returned in the body when `X-Token-Delivery: body` "
+        "is sent (Postman, scripts).\n\nEvery failure returns the same `INVALID_CREDENTIALS` response, and the work done "
+        "is the same whether or not the email exists. Limit: 5 attempts per minute per IP and email.",
+        parameters=[BODY_DELIVERY_HEADER],
+        request=InputSerializer,
+        responses={200: ok(TokenOutput, "LoginEnvelope"), **errors(400, 401, 429)},
+        examples=[
+            OpenApiExample(
+                "Request",
+                value={"email": "operator@example.com", "password": "correct horse battery"},
+                request_only=True,
+            )
+        ],
+    )
+    def post(self, request):
+        data = self.InputSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+        issued = services.tokens_login(**data.validated_data)
+        return _finish(self, request, issued, "Signed in.")
+
+
+class RefreshApi(PublicApi):
+    throttle_scope = "refresh"
+
+    class InputSerializer(StrictInputSerializer):
+        refresh = serializers.CharField(max_length=2048, required=False)
+
+    @extend_schema(
+        tags=[TAG],
+        summary="Rotate the refresh token and get a new access token",
+        description="Browsers send nothing in the body: the HttpOnly cookie is used (and `X-Requested-With` is required). "
+        'Scripts send `{"refresh": "..."}` with `X-Token-Delivery: body`.\n\nRefresh tokens are single-use: the presented '
+        "token is blacklisted and a new one is issued. Presenting an old one again returns `SESSION_EXPIRED`. The account "
+        "is re-checked in the database here, so a deactivated user is locked out within the access-token lifetime.",
+        parameters=[BODY_DELIVERY_HEADER, CSRF_HEADER],
+        request=InputSerializer,
+        responses={200: ok(TokenOutput, "RefreshEnvelope"), **errors(400, 401, 429)},
+    )
+    def post(self, request):
+        data = self.InputSerializer(data=request.data or {})
+        data.is_valid(raise_exception=True)
+        token = data.validated_data.get("refresh")
+        if token is None:
+            if not request.headers.get("X-Requested-With"):
+                raise Unauthenticated("Missing X-Requested-With header.", code="SESSION_EXPIRED")
+            token = request.COOKIES.get(REFRESH_COOKIE, "")
+        issued = services.tokens_refresh(refresh_token=token)
+        return _finish(self, request, issued, "Session refreshed.")
+
+
+class LogoutApi(PublicApi):
+    throttle_scope = "auth"
+
+    class InputSerializer(StrictInputSerializer):
+        refresh = serializers.CharField(max_length=2048, required=False)
+
+    @extend_schema(
+        tags=[TAG],
+        summary="Sign out (revoke the refresh token)",
+        description="Blacklists the refresh token (from the body, or the cookie) and clears the cookie. Always succeeds: an "
+        "already-revoked or expired token is the outcome the caller wanted.",
+        parameters=[CSRF_HEADER],
+        request=InputSerializer,
+        responses={200: ok(None, "LogoutEnvelope"), **errors(400, 429)},
+    )
+    def post(self, request):
+        data = self.InputSerializer(data=request.data or {})
+        data.is_valid(raise_exception=True)
+        services.tokens_revoke(refresh_token=data.validated_data.get("refresh") or request.COOKIES.get(REFRESH_COOKIE))
+        response = self.respond(message="Signed out.")
+        clear_refresh_cookie(response)
+        return response
+
+
+class WsTicketApi(BaseApi):
+    required_role = "VIEWER"
+    throttle_scope = "auth"
+
+    class OutputSerializer(serializers.Serializer):
+        ticket = serializers.CharField()
+        expires_in = serializers.IntegerField(help_text="Seconds the ticket stays valid (30).")
+
+    @extend_schema(
+        tags=[TAG],
+        summary="One-time ticket to open the live WebSocket",
+        description="Browsers cannot set headers on a WebSocket, so the console fetches a signed 30-second ticket here and "
+        "connects to `/ws/junctions/{id}/?ticket=...`. The ticket carries the user and role; it is not a login token.",
+        responses={200: ok(OutputSerializer, "WsTicketEnvelope"), **errors(401, 403, 429)},
+    )
+    def post(self, request):
+        principal = principal_of(request)
+        if principal.kind != "user":
+            raise Unauthenticated("Tickets are for signed-in users.")
+        return self.respond({"ticket": services.ws_ticket_issue(principal), "expires_in": services.WS_TICKET_MAX_AGE})
+
+
+class MeApi(BaseApi):
+    required_role = "VIEWER"
+    throttle_scope = "read"
+
+    @extend_schema(
+        tags=[TAG],
+        summary="Who am I",
+        description="Returns the signed-in user. The token itself carries only the user id and role (no email: tokens hold no "
+        "personal data), so this does one indexed lookup.",
+        responses={200: ok(UserOutput, "MeEnvelope"), **errors(401, 429)},
+    )
+    def get(self, request):
+        principal = principal_of(request)
+        if principal.kind != "user":
+            raise Unauthenticated("Not a user session.")
+        user = selectors.user_get(principal.id)
+        return self.respond({"id": user.pk, "email": user.email, "role": user.role})

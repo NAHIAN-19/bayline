@@ -7,7 +7,5 @@ psycopg[binary,pool]==3.3.9
 argon2-cffi==25.1.0
 django-environ==0.14.0
 django-cors-headers==4.9.0
-django-filter==26.2
-django-ipware==9.0.1
 drf-spectacular==0.30.0
 orjson==3.13.0
