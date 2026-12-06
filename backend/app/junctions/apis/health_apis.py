@@ -49,6 +49,13 @@ class HealthApi(PublicApi):
 
     throttle_scope = "anon"
 
+    def get_throttles(self):
+        """Liveness does no work and is what the platform probes, so strangers sharing the probe's address must not be able to
+        starve it (a failed probe restarts the service). Readiness queries the database, so it stays rate limited."""
+        if self.request.query_params.get("check", "live") == "live":
+            return []
+        return super().get_throttles()
+
     class OutputSerializer(serializers.Serializer):
         status = serializers.ChoiceField(
             choices=["ok", "degraded"],
@@ -61,7 +68,7 @@ class HealthApi(PublicApi):
         tags=["Health"],
         summary="Liveness or readiness (no auth)",
         description="`GET /api/health` is liveness: trivially cheap, never touches the database, so an uptime pinger or keep-alive "
-        "cron stays green even when the database is down. `GET /api/health?check=ready` is readiness: it runs one `SELECT 1` "
+        "cron stays green even when the database is down, and it is exempt from rate limits so a probe cannot be starved. `GET /api/health?check=ready` is readiness: it runs one `SELECT 1` "
         "(503 when the database is unreachable) and reports the background ticker that advances timers. `status: degraded` "
         "(still 200) means the ticker is stopped, stalled for over 10 s, or failing: junction reads still advance overdue "
         "deadlines, but someone should look. Unknown query parameters (cache busters) are ignored.",

@@ -103,7 +103,7 @@ Errors: 400, 404 (junction), 409 `EVENT_ID_CONFLICT`, 503. Query budget <= 6.
 
 ## Health
 One endpoint, two depths (no auth, throttled, unknown query parameters ignored so a cache-busting pinger keeps working):
-`GET /api/health` is liveness (no DB, trivially cheap; for the keep-alive and Render's health check) -> `{"status":"ok"}`.
+`GET /api/health` is liveness (no DB, trivially cheap; for the keep-alive and Render's health check) -> `{"status":"ok"}`. Liveness is exempt from rate limits (a platform probe must not be starved by strangers sharing its address).
 `GET /api/health?check=ready` is readiness (one `SELECT 1`, 503 if the database is down, plus the ticker) -> `{"status":"ok"|"degraded","db":"ok","ticker":{...}}`.
 `/api/health/ready` no longer exists (merged into the above).
 
@@ -129,7 +129,7 @@ edge, so there is no moment when twice the limit gets through.
 | `ack` | 120/min | 30 | controller acks |
 | `junction_create` | 10/min | 5 | junction create and tune |
 | `admin_read` / `admin_write` | 120 / 30 per min | 30 / 10 | users and devices |
-| `anon` | 30/min | 10 | health |
+| `anon` | 30/min | 10 | health (`check=ready` only) |
 
 Keyed by principal (user id or device key id), else client IP (trusted-proxy aware, `TRUSTED_PROXY_COUNT`). Buckets live in process memory;
 with `WEB_CONCURRENCY` workers each worker keeps its own and enforces 1/N of the numbers (capacity rounds up), so the total stays about the same.

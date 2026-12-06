@@ -75,3 +75,15 @@ def test_cache_busting_parameters_are_ignored_but_a_bad_check_is_not(client):
 
 def test_the_old_ready_path_is_gone(client):
     assert client.get("/api/health/ready").status_code == 404
+
+
+def test_liveness_is_never_rate_limited_but_readiness_is(client, monkeypatch):
+    """The platform probe must not be starved by strangers sharing its address; readiness touches the database, so it stays limited."""
+    from django.conf import settings
+
+    from app.shared.throttles import ScopedThrottle
+
+    monkeypatch.setattr(ScopedThrottle, "BUCKETS", {**settings.THROTTLE_BUCKETS, "anon": (1, 1)})
+    assert [client.get("/api/health").status_code for _ in range(10)] == [200] * 10
+    assert client.get("/api/health?check=ready").status_code == 200
+    assert client.get("/api/health?check=ready").status_code == 429
