@@ -9,7 +9,7 @@ Feeds README section 5. Mark each item: `[ ]` not started, `[~]` partial, `[x]` 
 4. [x] M3 Services + APIs: auth, junctions, telemetry, commands, controller ack, history, health, error codes, throttles, Swagger
 5. [x] M4 Ticker + lifespan + recovery + controller adapter (AUTO/MANUAL) + WebSocket consumer and broadcast
 6. [x] M5 Concurrency, recovery, failure-scenario, query-budget and hardening tests
-7. [x] M6 Frontend: Vite + React console, 134 tests (docs/09). Contracts checked against the live backend; not inspected in a browser
+7. [x] M6 Frontend: Vite + React console, 243 tests (docs/09). Contracts checked against the live backend; not inspected in a browser
 8. [~] M7 gzip + orjson + load script done. NOT done: deployment (Render, Vercel, Postgres, cron-job.org) and post-deploy checks
 9. [~] M8 API collection (`api/openapi.yaml`) done; README and form answers: see the end of this file
 
@@ -17,7 +17,7 @@ Feeds README section 5. Mark each item: `[ ]` not started, `[~]` partial, `[x]` 
 - [x] 1 Telemetry idempotency / out-of-order   - [x] 2 Scheduling / starvation   - [x] 3 Safety invariants (domain + Hypothesis + DB CHECKs)
 - [x] 4 Desired vs actual / degraded mode   - [x] 5 Emergency / manual arbitration   - [x] 6 Concurrency control (row lock; threaded tests fail without it)
 - [x] 7 Crash recovery   - [x] 8 Controller simulation + audit API   - [x] 9 Dashboard   - [x] 10 Real-time UI + simulation panel
-- [x] 11 Frontend error handling   - [x] 12 Automated tests (417 backend, 134 frontend)
+- [x] 11 Frontend error handling   - [x] 12 Automated tests (902 backend, 243 frontend)
 
 ## Decisions made during implementation (append; if it contradicts an ADR, stop and ask the user)
 Engine policy details the specs left open. All are in `state_machine.py` with tests; reverse any you disagree with.
@@ -41,8 +41,8 @@ Engine policy details the specs left open. All are in `state_machine.py` with te
 - `seed_demo` in production creates only users whose `DEMO_*_PASSWORD` is set and never prints a secret.
 
 ## Open questions for the author (do not guess)
-1. Hosting: the backend is deployment-ready (docs/10) but nothing is deployed. Do you want me to prepare `render.yaml` / Vercel project settings, or will you create the services?
-2. Commit trailer: commits carry a `Co-Authored-By` line for Claude. Say so if you would rather drop it from future commits.
+1. Missing admin capabilities (not specified anywhere, so not built): deactivating or deleting a junction, forcing one user to sign out without changing their role or status, rotating a device key in one step (today: create a new one, deactivate the old), and a viewable audit trail of admin actions (today they go to the server log only). Which of these do you want?
+2. Login lockout trade-off: `login_account` (15/min per account) bounds guessing when the client address is forged, but means someone can keep a victim's login throttled. Keep it, or key by address only and accept the sidestep (docs/07)?
 
 ## Known gaps / deviations
 - Frontend: never opened in a real browser (the Chrome extension was unavailable). Lint, type check, tests and build pass, and REST plus WebSocket responses parse against the running backend. A visual pass is still worth doing, especially SVG labels at 8 or more arms.
@@ -52,3 +52,9 @@ Engine policy details the specs left open. All are in `state_machine.py` with te
 - Several uvicorn workers supported (PostgreSQL NOTIFY fan-out, advisory-lock ticker leader, ADR-019). A single junction handles roughly 45 events/s locally (docs/08); junctions do not block each other.
 - A vehicle present for more than 30 minutes while AUTOMATIC is treated as a sensor ghost (ADR-017): per-junction `presence_max_seconds`, paused outside AUTOMATIC and by an operator hold.
 - Any signed-in user can read any junction (single-tenant internal tool); there is no per-junction ownership.
+- Deploy config exists (`render.yaml`, `frontend/vercel.json`) but has never been run on Render or Vercel. Unverified until a real deploy: Set-Cookie passes through the Vercel rewrite, and `X-Forwarded-For` arrives as `<client>, <vercel>` so `TRUSTED_PROXY_COUNT=2` yields the real client (docs/10).
+- Per-address limits can be sidestepped by calling the public Render host directly with a forged `X-Forwarded-For`; `login_account` bounds the worst case (docs/07).
+- Live feed across workers is best effort: only the first 50 audit rows of one transaction are pushed to other workers' sockets (the snapshot always is), and clients resync.
+- Bad Bearer tokens and bad device keys are rejected before throttling runs (one indexed query or one HMAC each), so they are not rate limited.
+- Django 6.1 is not an LTS release; 5.2 LTS also passes the suite if long support matters more than being current. TypeScript 7 and Python 3.13 or newer were not adopted (typescript-eslint, no interpreter available to test).
+- `vite build` crashed once with a segfault and then passed on retry (twice here, twice for the frontend agent); watch it in CI.

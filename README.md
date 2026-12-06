@@ -22,7 +22,7 @@ Each item is ticked only if it works in this repository and has automated tests.
 - [x] 9. Operational dashboard (live junction view, desired versus actual signals, alerts): `frontend/src/features/dashboard/`, `IntersectionView.test.tsx`
 - [x] 10. Real-time UI updates (WebSocket with polling fallback) and simulation panel: `frontend/src/realtime/`, `frontend/src/features/simulation/`, `tests/test_websocket.py`
 - [x] 11. Frontend error handling (backend offline, invalid commands): `components/ErrorBanner.tsx`, `lib/errors.ts`, `lib/useGuardedMutation.ts`
-- [x] 12. Automated unit and integration tests: 417 backend tests, 134 frontend tests
+- [x] 12. Automated unit and integration tests: 902 backend tests, 243 frontend tests
 
 Stack: Django 6.1, Django REST Framework, Channels (WebSockets), PostgreSQL, Vite, React, React Router, Tailwind, TanStack Query.
 Concurrency strategy: database row locking (`SELECT ... FOR UPDATE`). UI update mechanism: WebSockets, with polling fallback.
@@ -218,14 +218,14 @@ Done and tested: the domain engine, the data model and constraints, authenticati
 the controller simulation, the WebSocket stream, concurrency, failure-scenario, query-budget and hardening tests, gzip and a load
 script. Details and decisions: `docs/STATUS.md`.
 
-The operator console is done and tested: lint, type check, 134 tests and a production build pass, and its REST and WebSocket
+The operator console is done and tested: lint, type check, 243 tests and a production build pass, and its REST and WebSocket
 contracts were checked against the running backend. It has not been inspected visually in a browser, and the layout of very wide
 junctions (8 or more arms) is checked for geometry only.
 
-Not done: deployment and post-deploy verification (see `docs/10-deployment.md`).
+Not done: the actual deployment and post-deploy verification. The Render Blueprint (`render.yaml`) and Vercel config (`frontend/vercel.json`) are written but have never been run (see `docs/10-deployment.md`).
 
 Next steps if this were extended: MQTT or another real device bridge instead of HTTP telemetry; partitioning the audit log by
-month; a shared cache and channel layer to run several workers; a temporary account lockout; green-wave coordination between
+month; shared rate-limit state across workers (today each worker keeps its own buckets); green-wave coordination between
 neighbouring junctions; per-junction access control for multi-site use.
 
 ## 6. AI and tool usage
