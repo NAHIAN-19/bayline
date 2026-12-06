@@ -15,7 +15,7 @@ import { StreamBadge } from './StreamBadge';
 
 export function DashboardPage() {
   const { user } = useAuth();
-  const junctions = useQuery({ queryKey: ['junctions'], queryFn: ({ signal }) => api.listJunctions(signal), refetchInterval: 20_000 });
+  const junctions = useQuery({ queryKey: ['junctions'], queryFn: ({ signal }) => api.listJunctions({}, signal), refetchInterval: 20_000 });
   const [selected, select] = useSelectedJunction(junctions.data);
   const stream = useJunctionStream(selected);
   const isAdmin = hasRole(user, 'ADMIN');

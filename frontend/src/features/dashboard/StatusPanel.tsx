@@ -37,6 +37,7 @@ export function StatusPanel({ held, now }: { held: HeldSnapshot; now: number }) 
   const next = secondsUntil(held, state.next_wakeup_at, now);
   const ack = state.pending_command ? secondsUntil(held, state.pending_command.ack_deadline, now) : null;
   const manualLeft = state.manual.group ? secondsUntil(held, state.manual.expires_at, now) : null;
+  const holdLeft = secondsUntil(held, state.queue_hold_until, now);
   return (
     <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
       <Item label="Mode"><ModeBadge mode={state.mode} /></Item>
@@ -53,6 +54,13 @@ export function StatusPanel({ held, now }: { held: HeldSnapshot; now: number }) 
         <Item label="Manual hold">
           {state.manual.group}
           {manualLeft !== null ? ` (ends in ${formatSeconds(manualLeft)})` : ''}
+        </Item>
+      ) : null}
+      {holdLeft !== null && holdLeft > 0 ? (
+        <Item label="Queue hold">
+          <span data-testid="queue-hold-status">
+            <Badge tone="blue">ends in {formatSeconds(holdLeft)}</Badge>
+          </span>
         </Item>
       ) : null}
       {state.emergency.group ? <Item label="Emergency group"><Badge tone="red">{state.emergency.group}</Badge></Item> : null}

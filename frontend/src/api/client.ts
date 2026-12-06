@@ -14,7 +14,7 @@ type QueryValue = string | number | undefined | Array<string | number>;
 
 export interface RequestOptions<S extends z.ZodType> {
   schema: S;
-  method?: 'GET' | 'POST';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   query?: Record<string, QueryValue>;
   headers?: Record<string, string>;
@@ -91,7 +91,11 @@ function toApiError(raw: Raw): ApiError {
   const parsed = errorEnvelopeSchema.safeParse(raw.body);
   const requestId = raw.headers.get('X-Request-ID');
   const extra = parsed.success ? (parsed.data.error.extra ?? {}) : {};
-  const fromExtra = typeof extra.retry_after_seconds === 'number' ? extra.retry_after_seconds : null;
+  // Token-bucket throttling sends both the header and `extra.retry_after_seconds` (which may be fractional): round UP.
+  const fromExtra =
+    typeof extra.retry_after_seconds === 'number' && Number.isFinite(extra.retry_after_seconds)
+      ? Math.max(0, Math.ceil(extra.retry_after_seconds))
+      : null;
   const retryAfter = parseRetryAfter(raw.headers.get('Retry-After')) ?? fromExtra;
   if (parsed.success) {
     const rawFields = parsed.data.error.fields;
@@ -189,6 +193,20 @@ export function refreshSession(): Promise<TokenData> {
   return inflightRefresh;
 }
 
+function sessionExpired(raw: Raw): ApiError {
+  return new ApiError({
+    status: 401,
+    code: 'SESSION_EXPIRED',
+    message: 'Your session has expired.',
+    requestId: raw.headers.get('X-Request-ID'),
+  });
+}
+
+/** Codes meaning "this sign-in was ended on the server" (deactivated, role changed, signed out elsewhere). A refresh cannot fix it. */
+function isRevoked(code: string | null): boolean {
+  return code !== null && code.toUpperCase() === 'SESSION_REVOKED';
+}
+
 async function ensureRefreshed(tokenUsed: string | null): Promise<void> {
   if (inflightRefresh) {
     await inflightRefresh;
@@ -207,16 +225,17 @@ export async function requestWithMeta<S extends z.ZodType>(
   const tokenUsed = useAuth ? session.getToken() : null;
   let raw = await send(path, opts, tokenUsed);
   if (useAuth && raw.status === 401 && codeOf(raw) !== 'INVALID_CREDENTIALS') {
+    if (isRevoked(codeOf(raw))) {
+      session.clear('revoked'); // the server said this sign-in is over: no refresh attempt, straight to the sign-in screen
+      throw sessionExpired(raw);
+    }
+    // Another request already ended the session: do not fire a refresh per straggler, that is how loops start.
+    if (tokenUsed !== null && session.getToken() === null) throw sessionExpired(raw);
     await ensureRefreshed(tokenUsed);
     raw = await send(path, opts, session.getToken());
     if (raw.status === 401) {
       session.clear('expired');
-      throw new ApiError({
-        status: 401,
-        code: 'SESSION_EXPIRED',
-        message: 'Your session has expired.',
-        requestId: raw.headers.get('X-Request-ID'),
-      });
+      throw sessionExpired(raw);
     }
   }
   return finish(raw, opts.schema);
@@ -235,4 +254,20 @@ export async function postLogout(): Promise<void> {
   } finally {
     session.clear('signed_out');
   }
+}
+
+/**
+ * Sign out of EVERY device. Unlike plain logout this must not pretend: if the server did not confirm (offline, 429, 5xx)
+ * it throws and keeps the session, so the user knows other devices are still signed in.
+ */
+export async function signOutEverywhere(): Promise<void> {
+  const raw = await perform(buildUrl('/api/auth/logout'), {
+    method: 'POST',
+    headers: { ...REFRESH_HEADERS, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ everywhere: true }),
+    credentials: 'include',
+  });
+  noteReachability(raw, codeOf(raw));
+  if (raw.status >= 400) throw toApiError(raw);
+  session.clear('signed_out');
 }

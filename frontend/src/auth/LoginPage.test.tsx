@@ -75,6 +75,17 @@ describe('LoginPage', () => {
     expect(screen.getByText('dashboard here')).toBeTruthy();
   });
 
+  it('explains a revoked session, a password change, and says nothing after a plain sign-out', () => {
+    const first = renderLogin(vi.fn(), 'anonymous', 'revoked');
+    expect(screen.getByText(/ended by the server/)).toBeTruthy();
+    first.unmount();
+    const second = renderLogin(vi.fn(), 'anonymous', 'password_changed');
+    expect(screen.getByText(/password was changed/)).toBeTruthy();
+    second.unmount();
+    renderLogin(vi.fn(), 'anonymous', 'signed_out');
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   it('explains an expired session', () => {
     renderLogin(vi.fn(), 'anonymous', 'expired');
     expect(screen.getByText(/session expired/)).toBeTruthy();

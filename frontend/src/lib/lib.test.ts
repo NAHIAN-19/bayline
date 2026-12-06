@@ -29,6 +29,13 @@ describe('describeError', () => {
     expect(describeError(err({ code: 'RATE_LIMITED', status: 429, retryAfter: 12 })).message).toContain('12 s');
   });
 
+  it('maps CANNOT_MODIFY_SELF and the session-ended codes to plain English', () => {
+    expect(describeError(err({ code: 'CANNOT_MODIFY_SELF', status: 409 })).message).toContain('cannot change your own');
+    for (const code of ['SESSION_EXPIRED', 'SESSION_REVOKED', 'session_revoked', 'UNAUTHENTICATED']) {
+      expect(describeError(err({ code, status: 401 })).title).toBe('Signed out');
+    }
+  });
+
   it('shows the request id only for unexpected errors', () => {
     const unexpected = describeError(err({ code: 'INTERNAL_ERROR', status: 500, requestId: 'abc-1' }));
     expect(unexpected).toMatchObject({ showRequestId: true, requestId: 'abc-1' });

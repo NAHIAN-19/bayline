@@ -6,6 +6,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs } from '@/components/ui/tabs';
 import { hasRole } from '@/auth/roles';
 import { ControlPanel } from '@/features/control/ControlPanel';
+import { QueueHoldControl } from '@/features/control/QueueHoldControl';
+import { JunctionSettingsDialog } from '@/features/junctions/JunctionSettingsDialog';
 import type { useJunctionStream } from '@/realtime/useJunctionStream';
 import { useMonotonicNow } from '@/realtime/useNow';
 import { AlertsPanel, FailSafeBanner } from './AlertsPanel';
@@ -33,6 +35,7 @@ export function LiveView({ stream, user }: { stream: Stream; user: User }) {
   const requested = params.get('tab');
   const tab = requested && TAB_VALUES.includes(requested) ? requested : 'control';
   const canOperate = hasRole(user, 'OPERATOR' satisfies Role);
+  const isAdmin = hasRole(user, 'ADMIN' satisfies Role);
 
   if (status === 'gone') {
     return (
@@ -60,7 +63,11 @@ export function LiveView({ stream, user }: { stream: Stream; user: User }) {
       <LiveAnnouncer snapshot={snapshot} />
       {failSafe ? <FailSafeBanner /> : null}
       <div className="grid gap-4 lg:grid-cols-12">
-        <Card title={`Junction ${snapshot.code}: ${snapshot.name}`} className="lg:col-span-7">
+        <Card
+          title={`Junction ${snapshot.code}: ${snapshot.name}`}
+          actions={isAdmin ? <JunctionSettingsDialog snapshot={snapshot} /> : undefined}
+          className="lg:col-span-7"
+        >
           <IntersectionView snapshot={snapshot} />
           <div className="mt-4">
             <SignalsTable snapshot={snapshot} />
@@ -77,7 +84,13 @@ export function LiveView({ stream, user }: { stream: Stream; user: User }) {
           value={tab}
           onValueChange={(v) => setParams((p) => { const next = new URLSearchParams(p); next.set('tab', v); return next; }, { replace: true })}
           tabs={[
-            { value: 'control', label: 'Control', content: <ControlPanel snapshot={snapshot} canOperate={canOperate} role={user.role} /> },
+            { value: 'control', label: 'Control', content: (
+                <div className="space-y-4">
+                  <ControlPanel snapshot={snapshot} canOperate={canOperate} role={user.role} />
+                  <QueueHoldControl held={held} now={now} canOperate={canOperate} role={user.role} />
+                </div>
+              ),
+            },
             { value: 'simulation', label: 'Simulation', content: <Suspense fallback={<TabFallback />}><SimulationPanel snapshot={snapshot} canOperate={canOperate} /></Suspense> },
             { value: 'audit', label: 'Audit log', content: <Suspense fallback={<TabFallback />}><AuditPanel snapshot={snapshot} subscribeAudit={subscribeAudit} /></Suspense> },
           ]}

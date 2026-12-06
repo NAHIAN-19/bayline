@@ -44,7 +44,7 @@ export function AlertsPanel({ alerts }: { alerts: Alert[] }) {
             </p>
             <p className="mt-1">{info.explanation}</p>
             <p className="mt-1 font-semibold">What to do: <span className="font-normal">{info.action}</span></p>
-            <p className="mt-1 text-xs opacity-75">Since {formatClock(a.since)}</p>
+            <p className="mt-1 text-xs opacity-75">{info.timeLabel ?? 'Since'} {formatClock(a.since)}</p>
           </li>
         );
       })}

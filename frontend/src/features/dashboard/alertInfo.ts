@@ -3,6 +3,8 @@ export interface AlertInfo {
   explanation: string;
   action: string;
   severity: number;
+  /** What the alert's `since` timestamp means. QUEUE_HOLD sends the moment the hold ENDS. */
+  timeLabel?: 'Since' | 'Until';
 }
 
 const INFO: Record<string, AlertInfo> = {
@@ -36,6 +38,14 @@ const INFO: Record<string, AlertInfo> = {
     explanation: 'The controller confirmed something other than what the engine commanded.',
     action: 'Treat the Actual signals as the truth on the road and inspect the controller.',
     severity: 4,
+  },
+  QUEUE_HOLD: {
+    title: 'Queue hold: ghost-vehicle expiry paused',
+    explanation:
+      'An operator paused the sweep that drops vehicles reported present for too long, so a real queue (accident, roadworks) is kept. Signals are not affected.',
+    action: 'Release the hold in the Control tab once the incident is over. It also ends by itself.',
+    severity: 5,
+    timeLabel: 'Until',
   },
 };
 

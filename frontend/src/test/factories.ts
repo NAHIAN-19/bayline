@@ -20,6 +20,9 @@ type Overrides = {
   nextWakeupAt?: string | null;
   pending?: Snapshot['state']['pending_command'];
   controllerMode?: 'AUTO' | 'MANUAL';
+  queueHoldUntil?: string | null;
+  presenceMaxSeconds?: number;
+  alerts?: Snapshot['state']['alerts'];
 };
 
 /** A valid snapshot for a 3-group junction (NORTH / EAST+WEST / RAMP): nothing in it is N/S/E/W. */
@@ -31,7 +34,7 @@ export function makeSnapshot(o: Overrides = {}): Snapshot {
     name: 'Three group test junction',
     config: {
       phase_groups: groups,
-      timings: { yellow_seconds: 5, all_red_seconds: 2, min_green_seconds: 10, max_green_seconds: 60, ack_timeout_seconds: 5, recall_seconds: 30 },
+      timings: { yellow_seconds: 5, all_red_seconds: 2, min_green_seconds: 10, max_green_seconds: 60, ack_timeout_seconds: 5, recall_seconds: 30, presence_max_seconds: o.presenceMaxSeconds ?? 1800 },
       controller_mode: o.controllerMode ?? 'AUTO',
     },
     state: {
@@ -49,7 +52,8 @@ export function makeSnapshot(o: Overrides = {}): Snapshot {
       emergency: { group: null },
       pending_command: o.pending ?? null,
       degraded_reason: null,
-      alerts: [],
+      queue_hold_until: o.queueHoldUntil ?? null,
+      alerts: o.alerts ?? [],
     },
     queues: {},
     server_time: o.serverTime ?? '2026-12-07T04:00:00Z',

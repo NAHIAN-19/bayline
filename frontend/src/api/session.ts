@@ -4,7 +4,12 @@ import type { User } from './schemas';
  * The signed-in session. The access token lives in module memory ONLY: never localStorage, sessionStorage or a cookie
  * the page can read. A reload loses it on purpose; the HttpOnly refresh cookie restores it.
  */
-export type EndReason = 'expired' | 'signed_out' | null;
+export type EndReason =
+  | 'expired' // refresh failed or the access token was refused: expired, revoked, or the account was deactivated
+  | 'revoked' // the server explicitly said this sign-in was ended
+  | 'password_changed' // we changed the password: the server ended every session
+  | 'signed_out'
+  | null;
 
 interface SessionSnapshot {
   readonly user: User | null;

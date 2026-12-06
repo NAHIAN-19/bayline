@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/ErrorNotice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatClock } from '@/lib/time';
-import { matchesFilters, mergeAudit } from './mergeAudit';
+import { eventLabel, eventTone } from './eventTypes';
+import { matchesFilters, mergeAudit, sortAscending } from './mergeAudit';
 
 const MAX_LIVE = 200;
 
@@ -17,8 +18,12 @@ interface Props {
   subscribeAudit: (cb: (item: AuditItem) => void) => () => void;
 }
 
-/** Keyset-paginated history plus live prepend of pushed `audit` frames. Mount it with a `key` per junction+filters. */
+/**
+ * Keyset-paginated history plus live prepend of pushed `audit` frames. Mount it with a `key` per junction+filters.
+ * In oldest-first order the log is read from its start, so pushed items (the newest) are not mixed in.
+ */
 export function AuditResults({ junctionId, filters, subscribeAudit }: Props) {
+  const oldestFirst = filters.sort === 'oldest';
   const [live, setLive] = useState<AuditItem[]>([]);
   const query = useInfiniteQuery({
     queryKey: ['history', junctionId, filters],
@@ -30,14 +35,17 @@ export function AuditResults({ junctionId, filters, subscribeAudit }: Props) {
   useEffect(
     () =>
       subscribeAudit((item) => {
-        if (!matchesFilters(item, filters)) return;
+        if (oldestFirst || !matchesFilters(item, filters)) return;
         setLive((prev) => (prev.some((p) => p.id === item.id) ? prev : [item, ...prev].slice(0, MAX_LIVE)));
       }),
-    [subscribeAudit, filters],
+    [subscribeAudit, filters, oldestFirst],
   );
 
   const liveIds = useMemo(() => new Set(live.map((l) => l.id)), [live]);
-  const rows = useMemo(() => mergeAudit(live, query.data?.pages.flatMap((p) => p.items) ?? []), [live, query.data]);
+  const rows = useMemo(() => {
+    const loaded = query.data?.pages.flatMap((p) => p.items) ?? [];
+    return oldestFirst ? sortAscending(loaded) : mergeAudit(live, loaded);
+  }, [live, query.data, oldestFirst]);
 
   if (query.isPending) {
     return (
@@ -61,7 +69,7 @@ export function AuditResults({ junctionId, filters, subscribeAudit }: Props) {
     <div className="space-y-3">
       <div className="overflow-x-auto">
         <table className="w-full min-w-[40rem] text-left text-sm" data-testid="audit-table">
-          <caption className="sr-only">Audit log, newest first</caption>
+          <caption className="sr-only">{oldestFirst ? 'Audit log, oldest first' : 'Audit log, newest first'}</caption>
           <thead className="text-xs uppercase text-slate-600">
             <tr>
               <th scope="col" className="py-1 pr-2">Time</th>
@@ -78,7 +86,9 @@ export function AuditResults({ junctionId, filters, subscribeAudit }: Props) {
               <tr key={r.id} className="border-t border-slate-100 align-top" data-audit-id={r.id}>
                 <td className="whitespace-nowrap py-1 pr-2">{formatClock(r.occurred_at)}</td>
                 <td className="py-1 pr-2 font-semibold">
-                  {r.event_type}
+                  <Badge tone={eventTone(r.event_type)} className="whitespace-nowrap">
+                    <span title={r.event_type}>{eventLabel(r.event_type)}</span>
+                  </Badge>
                   {liveIds.has(r.id) ? <Badge tone="blue" className="ml-1">new</Badge> : null}
                 </td>
                 <td className="py-1 pr-2">{r.direction ?? '-'}</td>
@@ -98,6 +108,7 @@ export function AuditResults({ junctionId, filters, subscribeAudit }: Props) {
         {rows.length === 0 ? <p className="py-4 text-sm text-slate-600">No events match these filters.</p> : null}
       </div>
       {query.isError ? <ErrorNotice error={query.error} /> : null}
+      {oldestFirst ? <p className="text-xs text-slate-600">Oldest first: new events are not added live. Switch to newest first to follow the log.</p> : null}
       <div className="flex items-center gap-3">
         {query.hasNextPage ? (
           <Button disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>

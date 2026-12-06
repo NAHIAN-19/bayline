@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { Navigate, useLocation } from 'react-router';
 import { z } from 'zod';
 import { isApiError } from '@/api/errors';
+import type { EndReason } from '@/api/session';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ErrorNotice } from '@/components/ui/ErrorNotice';
@@ -16,6 +17,14 @@ const schema = z.object({
   password: z.string().min(1, 'Enter your password.').max(128),
 });
 type Values = z.infer<typeof schema>;
+
+/** Why the user is back here. A plain sign-out needs no explanation. */
+const END_NOTICE: Partial<Record<NonNullable<EndReason>, string>> = {
+  expired:
+    'Your session expired or was ended (it timed out, you signed out on another device, or your account was changed or deactivated). Please sign in again.',
+  revoked: 'Your session was ended by the server (for example your account was changed or deactivated). Please sign in again.',
+  password_changed: 'Your password was changed and every device was signed out. Sign in with the new password.',
+};
 
 function safeRedirect(from: unknown): string {
   return typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') ? from : '/';
@@ -43,9 +52,9 @@ export function LoginPage() {
       <h1 className="mb-1 text-2xl font-bold">Bayline operator console</h1>
       <p className="mb-4 text-sm text-slate-600">Sign in to monitor and operate factory junctions.</p>
       <Card>
-        {endReason === 'expired' ? (
+        {endReason && END_NOTICE[endReason] ? (
           <p role="status" className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-            Your session expired. Please sign in again.
+            {END_NOTICE[endReason]}
           </p>
         ) : null}
         <form onSubmit={handleSubmit((v) => void submit.run(v))} noValidate className="space-y-3">

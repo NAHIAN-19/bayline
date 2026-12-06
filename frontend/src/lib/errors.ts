@@ -31,13 +31,22 @@ export function describeError(error: unknown): ErrorView {
       return { ...base, title: 'Check the highlighted fields', message: 'The server rejected some of the values you entered.' };
     case 'UNAUTHENTICATED':
     case 'SESSION_EXPIRED':
+    case 'SESSION_REVOKED':
+    case 'session_revoked':
       return { ...base, title: 'Signed out', message: 'Your session has ended. Please sign in again.' };
     case 'INVALID_CREDENTIALS':
       return { ...base, title: 'Sign-in failed', message: 'Incorrect email or password.' };
     case 'FORBIDDEN':
       return { ...base, title: 'Not allowed', message: 'Your role does not allow this action. Ask an administrator if you need access.' };
     case 'NOT_FOUND':
-      return { ...base, title: 'Not found', message: 'That junction or command no longer exists.' };
+      return { ...base, title: 'Not found', message: 'That item no longer exists.' };
+    case 'CANNOT_MODIFY_SELF':
+      return {
+        ...base,
+        title: 'Not on your own account',
+        message:
+          'You cannot change your own role, status or password here, so the last administrator cannot lock themselves out. Ask another administrator, or use the Account page to change your password.',
+      };
     case 'TRANSITION_IN_PROGRESS':
       return {
         ...base,

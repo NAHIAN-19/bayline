@@ -16,16 +16,19 @@ Node: 22.22 or newer, or 24 (the toolchain's own engine ranges); developed on 24
 frontend/src/
   api/         client.ts (fetch wrapper)  session.ts (token in memory)  errors.ts  schemas.ts (zod = docs/06)
                endpoints.ts (one function per endpoint)  connectivity.ts (backend reachability store)
-  auth/        AuthProvider (silent refresh on load)  RequireAuth  LoginPage  roles.ts
+  auth/        AuthProvider (silent refresh on load)  RequireAuth  RequireRole (route guard)  LoginPage  roles.ts
   realtime/    JunctionStream.ts (framework-free socket class)  useJunctionStream.ts (hook)
                snapshotStore.ts (pure version reducer, countdown helper)
   features/
     dashboard/   IntersectionView (SVG)  SignalLight  SignalsTable (desired vs actual)  StatusPanel  QueuePanel
                  AlertsPanel  LiveAnnouncer (aria-live)  StreamBadge
-    control/     ControlPanel (manual green, return to automatic)
+    control/     ControlPanel (manual green, return to automatic)  QueueHoldControl (pause ghost expiry, OPERATOR)
     simulation/  TelemetrySim  ControllerSim (ACK, NACK, OFFLINE, delayed, divergent)  StressTest
     audit/       filters, keyset pagination, live prepend with dedupe
-    junctions/   JunctionSwitcher (stores only the id)  CreateJunctionDialog (ADMIN)
+    junctions/   JunctionSwitcher (stores only the id; debounced server-side search, mode, status and sort)  CreateJunctionDialog (ADMIN)
+                 JunctionSettingsDialog (ADMIN: name, controller mode, timings incl. presence limit)
+    account/     AccountPage (any role): signed-in devices with revoke, change password, sign out everywhere
+    admin/       AdminPage (ADMIN only): users (create, role, active, password reset) and device keys (key shown once)
   components/  AppShell  ErrorBanner  ErrorBoundary  ui/ (small Radix-based primitives)
   lib/         errors.ts (code to plain English)  retry.ts (same-key retry)  useGuardedMutation.ts  topology.ts  time.ts
 ```
@@ -49,7 +52,7 @@ The Audit log is a tab on the dashboard so that it shares the single WebSocket; 
    request with ttl, return to automatic, controller ACK, NACK, OFFLINE, delayed ACK and divergent `reported_signals`. The **Concurrent Stress
    Test** fires 5 requests at once (TRUCK arrival, EMERGENCY arrival, MANUAL_GREEN_REQUEST, FORKLIFT arrival and a DUPLICATE of the first) and
    shows a table of HTTP status and outcome per request.
-3. **Audit and event history**: filters (event type, direction, mode, date range), keyset "Load more", live prepend.
+3. **Audit and event history**: server-side filters (event type, direction, mode, actor, search, date range), newest or oldest first, keyset "Load more", live prepend (newest-first only: a live item does not belong in an oldest-first page).
 4. **Junction management and errors**: `JunctionSwitcher`; `CreateJunctionDialog` (ADMIN only, dynamic groups, server field errors shown on
    the fields). Buttons are disabled with a reason while a request is in flight. `ErrorBanner` for an unreachable backend (network error,
    502, 503, 504; clears on recovery), 401 (single refresh then re-login), 409 with the error code explained in plain words, 429 with a
@@ -71,12 +74,12 @@ focus, labelled controls, an `aria-live="polite"` region announces mode and phas
   query string, which is why a cross-origin socket works and the SameSite cookie is unaffected.
 - Forms validate with zod; the server remains the authority.
 
-## Tests (Vitest, 134 tests in 15 files)
+## Tests (Vitest, 243 tests in 24 files)
 API client (envelope, error mapping, 401 then refresh then retry, three concurrent 401s cause one refresh, refresh failure clears the session,
 network error, Retry-After). Snapshot reducer and countdown. Stream hook with a fake WebSocket and fake timers (reconnect, backoff, polling
 fallback, version guard, 4401/4404/4429, unmount cleanup). Three-group intersection and arm geometry. Control panel (same-key retry, 409 messages,
 in-flight disabling, 429 cooldown, role gating). Error banner. Login, session restore, create-junction schema and dialog, audit pagination and
-filters, the simulation components, the stress scenario.
+filters, the simulation components, the stress scenario. The newer screens: strict schemas for the new fields and unknown enum values, queue-hold control, junction settings, junction search, the account and admin pages (role gating, one-time key, self-edit refusal), session-ended handling (no refresh loop) and fractional Retry-After.
 
 ## Known limits
 The console has been checked by tests, lint, type checking and a build, and its response and WebSocket contracts were verified against

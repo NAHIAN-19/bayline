@@ -1,24 +1,49 @@
-import { useState } from 'react';
-import type { HistoryFilters } from '@/api/endpoints';
+import { useEffect, useRef, useState } from 'react';
+import type { HistoryFilters, HistorySort } from '@/api/endpoints';
 import { MODES } from '@/api/schemas';
 import { Button } from '@/components/ui/button';
 import { Field, Input, Select } from '@/components/ui/field';
 import { toOffsetIso } from '@/lib/time';
-import { EVENT_TYPES } from './eventTypes';
+import { useDebouncedValue } from '@/lib/useDebouncedValue';
+import { ACTOR_TYPES, EVENT_TYPES } from './eventTypes';
 
 interface Props {
   directions: string[];
   onApply: (filters: HistoryFilters) => void;
 }
 
-/** Draft state lives here; the query only changes when "Apply" is pressed (no request per keystroke). */
+const SEARCH_MAX = 80;
+
+/**
+ * Draft state lives here; the query changes when "Apply" is pressed. The search box is the exception: it applies itself
+ * once typing pauses (debounced), on top of whatever filters were last applied.
+ */
 export function AuditFilters({ directions, onApply }: Props) {
   const [types, setTypes] = useState<string[]>([]);
   const [direction, setDirection] = useState('');
   const [mode, setMode] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const [actor, setActor] = useState('');
+  const [sort, setSort] = useState<HistorySort>('newest');
+  const [search, setSearch] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
+  const applied = useRef<HistoryFilters>({});
+
+  const debouncedSearch = useDebouncedValue(search.trim());
+  const lastSearch = useRef('');
+  useEffect(() => {
+    if (debouncedSearch === lastSearch.current) return;
+    lastSearch.current = debouncedSearch;
+    applied.current = { ...applied.current, search: debouncedSearch || undefined };
+    onApply(applied.current);
+  }, [debouncedSearch, onApply]);
+
+  const commit = (filters: HistoryFilters) => {
+    lastSearch.current = filters.search ?? '';
+    applied.current = filters;
+    onApply(filters);
+  };
 
   const apply = () => {
     const fromDate = from ? new Date(from) : null;
@@ -32,12 +57,15 @@ export function AuditFilters({ directions, onApply }: Props) {
       return;
     }
     setProblem(null);
-    onApply({
+    commit({
       event_type: types.length ? types : undefined,
       direction: direction || undefined,
       mode: mode || undefined,
       from: fromDate ? toOffsetIso(fromDate) : undefined,
       to: toDate ? toOffsetIso(toDate) : undefined,
+      actor_type: actor || undefined,
+      search: search.trim() || undefined,
+      sort: sort === 'oldest' ? 'oldest' : undefined,
     });
   };
 
@@ -47,8 +75,11 @@ export function AuditFilters({ directions, onApply }: Props) {
     setMode('');
     setFrom('');
     setTo('');
+    setActor('');
+    setSort('newest');
+    setSearch('');
     setProblem(null);
-    onApply({});
+    commit({});
   };
 
   return (
@@ -60,6 +91,37 @@ export function AuditFilters({ directions, onApply }: Props) {
       }}
     >
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Field label="Search" hint="Event, direction, actor or details, e.g. TRUCK-7" className="sm:col-span-2">
+          {(f) => (
+            <Input
+              id={f.id}
+              type="search"
+              value={search}
+              maxLength={SEARCH_MAX}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-describedby={f.describedBy}
+              autoComplete="off"
+            />
+          )}
+        </Field>
+        <Field label="Actor">
+          {(f) => (
+            <Select id={f.id} value={actor} onChange={(e) => setActor(e.target.value)}>
+              <option value="">Any</option>
+              {ACTOR_TYPES.map((a) => (
+                <option key={a} value={a}>{a}</option>
+              ))}
+            </Select>
+          )}
+        </Field>
+        <Field label="Order">
+          {(f) => (
+            <Select id={f.id} value={sort} onChange={(e) => setSort(e.target.value === 'oldest' ? 'oldest' : 'newest')}>
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
+            </Select>
+          )}
+        </Field>
         <Field label="Direction">
           {(f) => (
             <Select id={f.id} value={direction} onChange={(e) => setDirection(e.target.value)}>

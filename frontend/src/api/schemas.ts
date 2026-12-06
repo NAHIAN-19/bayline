@@ -29,6 +29,8 @@ const timingsSchema = z.object({
   max_green_seconds: z.number(),
   ack_timeout_seconds: z.number(),
   recall_seconds: z.number(),
+  /** 0 = waiting vehicles never expire as sensor ghosts. */
+  presence_max_seconds: z.number().int(),
 });
 
 export const phaseGroupSchema = z.object({ name: z.string(), directions: z.array(z.string()) });
@@ -54,6 +56,8 @@ export const stateSchema = z.object({
     .object({ command_id: z.number(), issued_at: z.string(), ack_deadline: z.string() })
     .nullable(),
   degraded_reason: z.string().nullable(),
+  /** While set (and in the future) ghost-vehicle expiry is paused by an operator. */
+  queue_hold_until: z.string().nullable(),
   alerts: z.array(alertSchema),
 });
 
@@ -135,6 +139,54 @@ export const historySchema = z.object({
 export type HistoryPage = z.infer<typeof historySchema>;
 
 export const healthSchema = z.object({ status: z.string() });
+
+/** Responses with no `data` (logout, password change, session revoke): only the envelope's message matters. */
+export const emptySchema = z.undefined();
+
+export const sessionSchema = z.object({
+  id: z.string(),
+  user_agent: z.string(),
+  created_at: z.string(),
+  last_seen_at: z.string(),
+  current: z.boolean(),
+});
+export type SessionInfo = z.infer<typeof sessionSchema>;
+
+export const scopeSchema = z.enum(['TELEMETRY', 'CONTROLLER']);
+export type Scope = z.infer<typeof scopeSchema>;
+
+export const userItemSchema = z.object({
+  id: z.number().int(),
+  email: z.string(),
+  role: roleSchema,
+  is_active: z.boolean(),
+  created_at: z.string(),
+  /** Only present on the list endpoint. */
+  active_sessions: z.number().int().optional(),
+});
+export type UserItem = z.infer<typeof userItemSchema>;
+
+const pageShape = { total: z.number().int(), limit: z.number().int(), offset: z.number().int() };
+
+export const userPageSchema = z.object({ items: z.array(userItemSchema), ...pageShape });
+export type UserPage = z.infer<typeof userPageSchema>;
+
+export const deviceItemSchema = z.object({
+  id: z.number().int(),
+  name: z.string(),
+  scope: scopeSchema,
+  key_prefix: z.string(),
+  is_active: z.boolean(),
+  created_at: z.string(),
+});
+export type DeviceItem = z.infer<typeof deviceItemSchema>;
+
+/** The create response is the ONLY place the full key ever appears. */
+export const deviceCreatedSchema = deviceItemSchema.extend({ key: z.string().min(1) });
+export type DeviceCreated = z.infer<typeof deviceCreatedSchema>;
+
+export const devicePageSchema = z.object({ items: z.array(deviceItemSchema), ...pageShape });
+export type DevicePage = z.infer<typeof devicePageSchema>;
 
 /** WebSocket frames. Unknown `type`s are ignored by the stream, not treated as errors. */
 export const wsMessageSchema = z.discriminatedUnion('type', [
