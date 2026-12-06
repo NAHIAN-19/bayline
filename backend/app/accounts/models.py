@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Q
 from django.db.models.functions import Lower
 
@@ -24,6 +24,27 @@ class UserManager(BaseUserManager):
         user.set_password(password)
         user.full_clean(exclude=["password"])
         user.save(using=self._db)
+        return user
+
+    def create_superuser(self, email: str, password: str, **extra) -> User:
+        """What `manage.py createsuperuser` calls. There is no separate superuser concept here: an administrator IS the top
+        role, and creates everyone else through the API. Same password rules as the API; recorded as a system action."""
+        from django.contrib.auth.password_validation import validate_password
+
+        from app.audit.models import AdminAction, AdminTarget
+        from app.audit.services import admin_action_record
+
+        validate_password(password)
+        with transaction.atomic(using=self._db):
+            user = self.create_user(email=email, password=password, role=Role.ADMIN)
+            admin_action_record(
+                actor=None,
+                action=AdminAction.USER_CREATED,
+                target_type=AdminTarget.USER,
+                target_id=user.pk,
+                target_label=user.email,
+                detail={"role": Role.ADMIN.value, "via": "createsuperuser"},
+            )
         return user
 
 
