@@ -1,0 +1,13 @@
+from django.urls import path
+
+from .apis.command_apis import JunctionCommandApi
+from .apis.controller_apis import ControllerAckApi
+from .apis.junction_apis import JunctionDetailApi, JunctionHistoryApi, JunctionsApi
+
+urlpatterns = [
+    path("junctions", JunctionsApi.as_view()),
+    path("junctions/<uuid:junction_id>", JunctionDetailApi.as_view()),
+    path("junctions/<uuid:junction_id>/commands", JunctionCommandApi.as_view()),
+    path("junctions/<uuid:junction_id>/history", JunctionHistoryApi.as_view()),
+    path("controller/ack", ControllerAckApi.as_view()),
+]

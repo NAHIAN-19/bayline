@@ -33,3 +33,6 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 16 * 1024
 # Auth cookie + proxies
 AUTH_COOKIE_SECURE = env.bool("AUTH_COOKIE_SECURE", default=False)  # prod.py forces True
 TRUSTED_PROXY_COUNT = env.int("TRUSTED_PROXY_COUNT", default=0)  # proxies in front of us that append to X-Forwarded-For
+
+# Sensor-fault protection: a vehicle 'present' longer than this is a ghost (CLEARED never arrived) and is expired.
+VEHICLE_PRESENCE_MAX_SECONDS = env.int("VEHICLE_PRESENCE_MAX_SECONDS", default=900)

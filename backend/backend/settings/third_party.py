@@ -10,7 +10,7 @@ from .app_vars import THROTTLE_RATES
 env = environ.Env()
 
 REST_FRAMEWORK = {
-    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_SCHEMA_CLASS": "app.shared.schema.BaylineAutoSchema",
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
     "DEFAULT_RENDERER_CLASSES": ["app.shared.renderers.ORJSONRenderer"],
     "DEFAULT_AUTHENTICATION_CLASSES": [

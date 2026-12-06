@@ -20,6 +20,15 @@ class StrictInputSerializer(serializers.Serializer):
         return super().to_internal_value(data)
 
 
+class StrictIntegerField(serializers.IntegerField):
+    """A JSON number only. DRF's IntegerField also accepts "1", 1.0 and True-ish text; a device contract should not."""
+
+    def to_internal_value(self, data):
+        if isinstance(data, bool) or not isinstance(data, int):
+            self.fail("invalid")
+        return super().to_internal_value(data)
+
+
 class AwareDateTimeField(serializers.Field):
     """ISO-8601 with an explicit offset. A naive timestamp is rejected: guessing a timezone corrupts ordering."""
 

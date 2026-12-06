@@ -165,6 +165,7 @@ class WsTicketApi(BaseApi):
 
     @extend_schema(
         tags=[TAG],
+        request=None,
         summary="One-time ticket to open the live WebSocket",
         description="Browsers cannot set headers on a WebSocket, so the console fetches a signed 30-second ticket here and "
         "connects to `/ws/junctions/{id}/?ticket=...`. The ticket carries the user and role; it is not a login token.",

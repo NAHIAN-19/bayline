@@ -37,6 +37,19 @@ class BaylineJWTAuthentication(JWTStatelessUserAuthentication):
         return 'Bearer realm="bayline"'
 
 
+class BearerScheme(OpenApiAuthenticationExtension):
+    target_class = "app.accounts.authentication.BaylineJWTAuthentication"
+    name = "BearerAuth"
+
+    def get_security_definition(self, auto_schema):
+        return {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "JWT",
+            "description": "Access token (10 min) from `POST /api/auth/login`. Roles: VIEWER < OPERATOR < ADMIN.",
+        }
+
+
 @dataclass(frozen=True)
 class DevicePrincipal:
     """What `request.user` is for a machine caller."""
