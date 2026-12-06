@@ -92,7 +92,7 @@ service maps it to `Conflict`. Never `except:` broadly; catch specific exception
 - Side effects (controller dispatch, WS broadcast) only in `transaction.on_commit`.
 
 ## Approved backend dependencies (nothing else without asking the user)
-`django>=5.2,<5.3`, `djangorestframework`, `djangorestframework-simplejwt`, `channels`, `uvicorn[standard]`,
+`django>=6.1,<6.2`, `djangorestframework`, `djangorestframework-simplejwt`, `channels`, `uvicorn[standard]`,
 `psycopg[binary,pool]`, `argon2-cffi`, `django-environ`, `django-cors-headers`,
 `drf-spectacular`, `orjson`. Compression uses Django's built-in `GZipMiddleware`: the only candidate package failed the maintenance
 check (ADR-009 outcome). `django-filter` and `django-ipware` were approved but never needed (history filters are a strict serializer;

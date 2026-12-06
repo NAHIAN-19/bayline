@@ -36,7 +36,7 @@ Engine policy details the specs left open. All are in `state_machine.py` with te
 - The WebSocket ticket is a signed 30 s token, reusable inside that window (earlier docs and the Swagger summary called it "one-time"; corrected).
 - Compression: gzip only, via Django's `GZipMiddleware`. The only approved zstd/br package failed the maintenance check (ADR-009 outcome).
 - Python: the dev machine has 3.12.3 only; docs said 3.13. Code and pins work on 3.12; docs/10 now says to set `PYTHON_VERSION` to 3.12.x on Render.
-- Dependency pins: Django 5.2.20, DRF 3.18.3, SimpleJWT 5.5.1. `django-filter` and `django-ipware` were approved but never needed and are not installed. `pip-audit` on the pins: no known vulnerabilities (2026-12-06).
+- Dependency pins: Django 6.1.4 (tested with deprecation warnings as errors; 5.2 LTS also passes), DRF 3.18.3, SimpleJWT 5.5.1. `django-filter` and `django-ipware` were approved but never needed and are not installed. `pip-audit` on the pins: no known vulnerabilities (2026-12-06).
 - Rule 11 (query budgets): measured numbers are in docs/08. Telemetry ingest costs 7 queries, not the 6 first estimated.
 - `seed_demo` in production creates only users whose `DEMO_*_PASSWORD` is set and never prints a secret.
 

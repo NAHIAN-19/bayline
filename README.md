@@ -24,7 +24,7 @@ Each item is ticked only if it works in this repository and has automated tests.
 - [x] 11. Frontend error handling (backend offline, invalid commands): `components/ErrorBanner.tsx`, `lib/errors.ts`, `lib/useGuardedMutation.ts`
 - [x] 12. Automated unit and integration tests: 417 backend tests, 134 frontend tests
 
-Stack: Django 5.2, Django REST Framework, Channels (WebSockets), PostgreSQL, Vite, React, React Router, Tailwind, TanStack Query.
+Stack: Django 6.1, Django REST Framework, Channels (WebSockets), PostgreSQL, Vite, React, React Router, Tailwind, TanStack Query.
 Concurrency strategy: database row locking (`SELECT ... FOR UPDATE`). UI update mechanism: WebSockets, with polling fallback.
 
 ## Quick start
