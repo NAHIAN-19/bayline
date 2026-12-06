@@ -52,3 +52,6 @@ AUTH_USER_MODEL = "accounts.User"
 
 # User.email uniqueness is enforced by a functional UNIQUE(lower(email)) constraint, which Django's check cannot see.
 SILENCED_SYSTEM_CHECKS = ["auth.E003"]
+IS_PROD = (
+    False  # prod.py overrides; used where behaviour must differ (e.g. seed_demo never generates secrets into logs)
+)
