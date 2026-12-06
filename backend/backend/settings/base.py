@@ -20,6 +20,7 @@ WSGI_APPLICATION = "backend.wsgi.application"
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "app.shared.middleware.RequestIdMiddleware",
+    "django.middleware.gzip.GZipMiddleware",  # ADR-009 outcome: built-in gzip; the only zstd/br package is unmaintained
     "app.shared.middleware.SecurityHeadersMiddleware",
     "app.shared.middleware.BodyLimitMiddleware",
     "corsheaders.middleware.CorsMiddleware",

@@ -47,13 +47,21 @@ junction+state; `.only()/.values()` for lists. No N+1 anywhere: tests assert it.
 
 ## Serialization and compression (ADR-009)
 - `ORJSONRenderer` for all responses; input via `JSONParser` only. Output serializers return plain dicts for hot reads (selectors return dicts).
-- Compression is negotiated per request through `Accept-Encoding` (there is no connection-level handshake in HTTP; only WebSocket
-  has one, and we disable per-message deflate). Preference zstd > br > gzip, honoring the client's q-values, via a maintained middleware
-  library. Settings: br quality 4, zstd level 3, gzip level 5, minimum size 512 B, compressible JSON types only, skip when
-  `Content-Encoding` is already present. Higher levels burn the free tier's 0.1 CPU for no real gain on small JSON.
-- After deploying, check what actually reaches the browser: `curl -s -D - -o /dev/null -H "Accept-Encoding: br" <url>/api/junctions`.
-  If the hosting proxy already compresses, remove the middleware. The Next.js frontend assets are compressed by Vercel automatically.
-- Zstd needs library support for the installed Python; if it is not available without extra heavy dependencies, ship br + gzip and note it.
+- **Compression outcome (2026-12-06): gzip only, via Django's built-in `GZipMiddleware`.** The docs required checking the maintenance
+  of the one approved zstd/br package (`django-compression-middleware`): its last release is March 2023 and it targets Django <= 3.2,
+  so it was not adopted. gzip is negotiated per request through `Accept-Encoding`, skips tiny bodies and sets `Vary: Accept-Encoding`;
+  Django's implementation also randomises output to blunt BREACH. Responses never reflect request input next to a secret, and the
+  access token appears only in the login response. Revisit zstd/br if a maintained package appears (Python 3.14 ships zstd in the stdlib).
+- After deploying, check what actually reaches the browser: `curl -s -D - -o /dev/null -H "Accept-Encoding: gzip" <url>/api/junctions`.
+  If the hosting proxy already compresses, remove the middleware. The frontend's static assets are compressed by Vercel automatically.
+- WebSocket per-message deflate is off (tiny messages; it costs memory per connection).
+
+## Measured load (backend/scripts/load_telemetry.py)
+One laptop, local PostgreSQL, one uvicorn process (8 threads), 16 concurrent clients, **all aimed at ONE junction**:
+~46 telemetry events/s, p50 ~0.33 s, p95 ~0.5 s. This is the designed ceiling for a single junction, not a bug: every mutation takes that
+junction's row lock (ADR-003), so they run one after another at ~20 ms each. Junctions do not block each other. The same run proves the
+correctness side: 8 concurrent copies of one `event_id` were applied exactly once, 200 distinct vehicles produced exactly 200 queued
+vehicles, and clearing them returned the queues to their starting counts. A real sensor sends a handful of events per second per junction.
 
 ## Caching
 None in v1 (YAGNI): hot reads are 1-3 indexed queries. Throttle counters and nothing else use Django's local-memory cache.

@@ -73,6 +73,9 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
   library, low levels (br quality 4, zstd 3, gzip 5), minimum body 512 B, JSON types only. Skip if `Content-Encoding`
   is already set (a proxy may already compress). WebSocket per-message deflate OFF (tiny messages; it costs memory per connection).
 - Verify after deploy with `curl -H "Accept-Encoding: br" -I`. If the platform proxy already compresses, disable the middleware.
+- **Outcome (2026-12-06, amended with user delegation):** gzip only, via Django's built-in `GZipMiddleware`. The maintenance check required
+  above failed for the only approved zstd/br package (`django-compression-middleware`: last release 2023-03, supports Django <= 3.2), so no
+  third-party dependency was added. See `08-performance.md`.
 
 ## ADR-010: IDs, pagination, URLs
 - Junction id = UUID (non-guessable in URLs). Audit and command ids = bigint (ordering/keyset). Keyset pagination

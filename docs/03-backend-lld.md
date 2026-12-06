@@ -42,7 +42,7 @@ Rules: mirror clubverse for `settings/` and the shared `APIResponse` + exception
 | `logging.py` / `logger.py` | structured (JSON) logging config / logger factory |
 | `dev.py` / `prod.py` | DEBUG, ALLOWED_HOSTS, CORS origins, security flags (HSTS, secure headers) |
 
-Middleware order: `SecurityMiddleware`, `RequestIdMiddleware`, compression middleware, `CorsMiddleware`, `CommonMiddleware`.
+Middleware order: `SecurityMiddleware`, `RequestIdMiddleware`, `GZipMiddleware` (Django built-in; see ADR-009 outcome), `CorsMiddleware`, `CommonMiddleware`.
 No session/CSRF/auth/messages middleware (ADR-015). DRF authenticates.
 
 ## Layer rules (concrete)
@@ -72,7 +72,7 @@ No session/CSRF/auth/messages middleware (ADR-015). DRF authenticates.
 | `HasRole(min_role)` / `HasDeviceScope(scope)` | permission classes | new roles/scopes by config |
 | `ScopedThrottle` | per-scope rate limits; key by user id / device key id / IP (django-ipware) | add scopes in `app_vars.py` |
 | `RequestIdMiddleware` | correlation id into logs and `audit.correlation_id`; `X-Request-ID` response header | n/a |
-| `ORJSONRenderer`, compression middleware, `TunedArgon2PasswordHasher` | see `08-performance.md`, `07-security.md` | n/a |
+| `ORJSONRenderer`, `GZipMiddleware`, `TunedArgon2PasswordHasher` | see `08-performance.md`, `07-security.md` | n/a |
 | `BaseApi` | sets authentication, permissions, throttle scope, renderer, and a `respond()` helper; subclasses declare `required_role`, `throttle_scope` | composition: swap policy per endpoint without touching the base |
 
 SOLID in practice: S = one reason to change per layer/file. O = new controller or scoring strategy via Protocol, no engine edit.
@@ -93,9 +93,10 @@ service maps it to `Conflict`. Never `except:` broadly; catch specific exception
 
 ## Approved backend dependencies (nothing else without asking the user)
 `django>=5.2,<5.3`, `djangorestframework`, `djangorestframework-simplejwt`, `channels`, `uvicorn[standard]`,
-`psycopg[binary,pool]`, `argon2-cffi`, `django-environ`, `django-cors-headers`, `django-filter`, `django-ipware`,
-`drf-spectacular`, `orjson`, one maintained compression-middleware package (zstd/br/gzip; check maintenance and that it
-supports the installed Django/Python before adding; `brotli` if required). Dev: `pytest`, `pytest-django`, `hypothesis`,
+`psycopg[binary,pool]`, `argon2-cffi`, `django-environ`, `django-cors-headers`,
+`drf-spectacular`, `orjson`. Compression uses Django's built-in `GZipMiddleware`: the only candidate package failed the maintenance
+check (ADR-009 outcome). `django-filter` and `django-ipware` were approved but never needed (history filters are a strict serializer;
+client IP comes from `TRUSTED_PROXY_COUNT`), so they are not installed. Dev: `pytest`, `pytest-django`, `hypothesis`,
 `factory-boy`, `ruff`, `mypy` + `django-stubs` (optional). NOT approved: celery, redis, channels-redis, django admin extras.
 
 ## Adding an endpoint (checklist)
