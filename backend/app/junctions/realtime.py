@@ -43,3 +43,20 @@ def broadcast(junction_id, messages: list[dict]) -> None:
             async_to_sync(layer.group_send)(group_name(junction_id), {"type": "junction.message", "payload": message})
     except Exception:  # noqa: BLE001 - includes ChannelFull
         logger.warning("broadcast_failed", extra={"junction_id": str(junction_id)}, exc_info=True)
+
+
+_connections: Counter[int] = Counter()
+
+
+def connection_reserve(user_id: int, limit: int) -> bool:
+    """Per-user cap on open sockets (process-local). Returns False when the user is already at the limit."""
+    with _lock:
+        if _connections[user_id] >= limit:
+            return False
+        _connections[user_id] += 1
+        return True
+
+
+def connection_release(user_id: int) -> None:
+    with _lock:
+        _connections[user_id] = max(0, _connections[user_id] - 1)

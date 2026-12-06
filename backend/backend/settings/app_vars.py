@@ -36,3 +36,10 @@ TRUSTED_PROXY_COUNT = env.int("TRUSTED_PROXY_COUNT", default=0)  # proxies in fr
 
 # Sensor-fault protection: a vehicle 'present' longer than this is a ghost (CLEARED never arrived) and is expired.
 VEHICLE_PRESENCE_MAX_SECONDS = env.int("VEHICLE_PRESENCE_MAX_SECONDS", default=900)
+
+# WebSocket stream
+WS_HEARTBEAT_SECONDS = env.float(
+    "WS_HEARTBEAT_SECONDS", default=15.0
+)  # the console treats 2 missed beats as a dead stream
+WS_MAX_CONNECTIONS_PER_USER = env.int("WS_MAX_CONNECTIONS_PER_USER", default=5)
+WS_MAX_MESSAGE_BYTES = 1024  # the stream is read-only; clients have nothing legitimate to send
