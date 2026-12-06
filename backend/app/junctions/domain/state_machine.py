@@ -556,8 +556,10 @@ class _Step:
         self.audit(AuditEvent.RECOVERY_RESUMED, mode=str(s.mode))
         self.set(controller_status=ControllerStatus.UNKNOWN)  # the real controller state is unknown after our crash
         pending = self.s.pending_command
-        if pending is not None and pending.command_id is not None:
-            self.fx.append(RedispatchCommand(pending.command_id))  # idempotent by command_id (ADR-005)
+        if pending is not None and pending.command_id is not None and pending.desired_phase is Phase.ALL_RED:
+            # Only the SAFE command is re-sent (idempotent by command_id, ADR-005). A stale GREEN/YELLOW is never
+            # re-sent after a crash; entering DEGRADED below supersedes it with ALL_RED.
+            self.fx.append(RedispatchCommand(pending.command_id))
         if s.mode is Mode.FAIL_SAFE:
             self._ensure_safe_command()
         elif s.mode is Mode.DEGRADED and s.degraded_reason == "RECOVERY" and pending is not None:

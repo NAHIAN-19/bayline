@@ -541,10 +541,18 @@ def test_recovery_after_a_crash_mid_yellow_restarts_at_a_safe_all_red(plant):
     assert s.mode is Mode.DEGRADED and s.degraded_reason == "RECOVERY"
     assert s.controller_status is ControllerStatus.UNKNOWN
     assert s.desired_signals == RED_ALL and s.phase is Phase.ALL_RED
-    assert RedispatchCommand(2) in r.effects
+    # A stale YELLOW/GREEN must NEVER be re-sent after a crash: it is superseded, not redispatched.
+    assert not [e for e in r.effects if isinstance(e, RedispatchCommand)]
     (cmd,) = sent_of(r.effects)
     assert cmd.desired_phase is Phase.ALL_RED and cmd.supersedes_command_id == 2
     assert "RECOVERY_RESUMED" in plant.audit
+
+
+def test_recovery_redispatches_a_pending_command_only_when_it_is_already_the_safe_all_red(plant):
+    plant.tick(2)
+    plant.ack(2.2, AckResult.OFFLINE)  # FAIL_SAFE with a pending safe ALL_RED command (id 2)
+    r = plant.recover(100)
+    assert RedispatchCommand(2) in r.effects and sent_of(r.effects) == []
 
 
 def test_recovery_is_idempotent(plant):
