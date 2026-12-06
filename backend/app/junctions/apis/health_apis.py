@@ -1,28 +1,12 @@
 from django.conf import settings
 from django.db import connection
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers
 
 from app.junctions.ticker import ticker
 from app.shared.apis import PublicApi
 from app.shared.docs import errors
-
-
-class HealthApi(PublicApi):
-    throttle_scope = "anon"
-
-    class OutputSerializer(serializers.Serializer):
-        status = serializers.CharField(help_text="Always `ok` while the process is up.")
-
-    @extend_schema(
-        tags=["Health"],
-        summary="Liveness (no auth, no database)",
-        description="Trivially cheap. Point an uptime pinger or keep-alive cron here. It never touches the database, so it "
-        "stays green even when the database is down; use `/api/health/ready` to check the database.",
-        responses={200: OutputSerializer, **errors(429)},
-    )
-    def get(self, request):
-        return self.respond({"status": "ok"})
+from app.shared.exceptions import ValidationFailed
 
 
 TICKER_STALE_SECONDS = 10.0
@@ -49,23 +33,36 @@ class TickerOut(serializers.Serializer):
     last_error = serializers.CharField(allow_null=True, help_text="Exception class only.")
 
 
-class ReadyApi(PublicApi):
+class HealthApi(PublicApi):
+    """One endpoint, two depths: liveness by default, readiness with `?check=ready`."""
+
     throttle_scope = "anon"
 
     class OutputSerializer(serializers.Serializer):
-        status = serializers.ChoiceField(choices=["ok", "degraded"])
-        db = serializers.CharField()
-        ticker = TickerOut()
+        status = serializers.ChoiceField(
+            choices=["ok", "degraded"],
+            help_text="`ok`, or `degraded` (ready check only; still 200) when the ticker is unhealthy.",
+        )
+        db = serializers.CharField(required=False, help_text="`ok`. Only present with `check=ready`.")
+        ticker = TickerOut(required=False, help_text="Only present with `check=ready`.")
 
     @extend_schema(
         tags=["Health"],
-        summary="Readiness (checks the database)",
-        description="Runs one `SELECT 1` and reports the background ticker that advances timers. 503 when the database is unreachable. "
-        "`status: degraded` (still 200) means the ticker is stopped, stalled for over 10 s, or failing: junction reads still "
-        "advance overdue deadlines, but someone should look.",
-        responses={200: OutputSerializer, **errors(429, 503)},
+        summary="Liveness or readiness (no auth)",
+        description="`GET /api/health` is liveness: trivially cheap, never touches the database, so an uptime pinger or keep-alive "
+        "cron stays green even when the database is down. `GET /api/health?check=ready` is readiness: it runs one `SELECT 1` "
+        "(503 when the database is unreachable) and reports the background ticker that advances timers. `status: degraded` "
+        "(still 200) means the ticker is stopped, stalled for over 10 s, or failing: junction reads still advance overdue "
+        "deadlines, but someone should look. Unknown query parameters (cache busters) are ignored.",
+        parameters=[OpenApiParameter("check", str, enum=["live", "ready"], description="Default `live`.")],
+        responses={200: OutputSerializer, **errors(400, 429, 503)},
     )
     def get(self, request):
+        check = request.query_params.get("check", "live")
+        if check not in ("live", "ready"):
+            raise ValidationFailed(fields={"check": ["Use live or ready."]})
+        if check == "live":
+            return self.respond({"status": "ok"})
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
         status = ticker.status()

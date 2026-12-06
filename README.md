@@ -110,7 +110,7 @@ Browser (Vite SPA)       Devices / simulation panel
 - Idempotency: telemetry is deduplicated by `event_id` (unique partial index plus an in-lock check); operator commands accept an
   `Idempotency-Key`, scoped per user, that replays the stored result.
 - Timers are persisted deadlines (`next_wakeup_at`) advanced by an in-process ticker, not `sleep()`. No Celery, no Redis. If the
-  ticker thread stalls, reading a junction advances an overdue deadline anyway, and `/api/health/ready` reports `degraded`.
+  ticker thread stalls, reading a junction advances an overdue deadline anyway, and `/api/health?check=ready` reports `degraded`.
 - The audit log is append-only: the model refuses updates and deletes, and a PostgreSQL trigger blocks them in SQL too.
 - Measured query counts per endpoint and a load run are in `docs/08-performance.md`. One junction handles roughly 45 events per
   second locally; that serialisation is the designed price of correctness.

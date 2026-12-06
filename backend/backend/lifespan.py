@@ -1,7 +1,7 @@
 """ASGI lifespan wrapper: start the ticker with the server, stop it on shutdown.
 
 Channels' router does not handle the lifespan scope, so we do. A failing startup hook is logged and swallowed on purpose:
-the API must still serve (reads self-correct overdue deadlines, ADR-004) and /api/health/ready reports the ticker as degraded.
+the API must still serve (reads self-correct overdue deadlines, ADR-004) and /api/health?check=ready reports the ticker as degraded.
 """
 
 import logging

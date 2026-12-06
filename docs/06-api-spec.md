@@ -102,8 +102,10 @@ Errors: 400, 404 (junction), 409 `EVENT_ID_CONFLICT`, 503. Query budget <= 6.
 `{command_id, status, mode, version, late:bool}`. Unknown/foreign `command_id` -> 404. Already-resolved -> 200 no-op.
 
 ## Health
-`GET /api/health` (no auth, no DB, trivially cheap; for cron-job.org keep-alive) -> `{"status":"ok"}`.
-`GET /api/health/ready` (no auth, one `SELECT 1`, throttled) -> `{"status":"ok","db":"ok"}`.
+One endpoint, two depths (no auth, throttled, unknown query parameters ignored so a cache-busting pinger keeps working):
+`GET /api/health` is liveness (no DB, trivially cheap; for the keep-alive and Render's health check) -> `{"status":"ok"}`.
+`GET /api/health?check=ready` is readiness (one `SELECT 1`, 503 if the database is down, plus the ticker) -> `{"status":"ok"|"degraded","db":"ok","ticker":{...}}`.
+`/api/health/ready` no longer exists (merged into the above).
 
 ## WebSocket
 `GET /ws/junctions/{id}/?ticket=<ticket>` (read-only). Validated: signed ticket (<= 30 s old), role >= VIEWER, `Origin` in

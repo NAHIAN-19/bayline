@@ -105,8 +105,8 @@ def test_budget_login(client, make_user):
 
 def test_jwt_authentication_costs_no_queries(client, bearer):
     headers = bearer("VIEWER")
-    _, with_auth = queries(lambda: client.get("/api/health/ready", **headers))
-    _, without = queries(lambda: client.get("/api/health/ready"))
+    _, with_auth = queries(lambda: client.get("/api/health?check=ready", **headers))
+    _, without = queries(lambda: client.get("/api/health?check=ready"))
     assert with_auth == without
 
 

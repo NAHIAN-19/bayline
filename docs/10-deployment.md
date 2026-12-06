@@ -12,7 +12,7 @@ background workers are not free; ephemeral filesystem. Re-check the Render docs 
 - Start: `python manage.py seed_demo && uvicorn backend.asgi:application --host 0.0.0.0 --port $PORT --workers 1 --limit-concurrency 100 --timeout-keep-alive 30 --ws-max-size 4096 --ws-per-message-deflate false`
 - **`--workers 1` is required, not a tuning choice.** The channel layer, WebSocket listener counts and per-user connection caps are process-local
   (no Redis, ADR-004), so a second worker would silently receive no pushes for sockets held by the first. Scale a junction vertically, not by workers.
-- Health check path: `/api/health`. `/api/health/ready` also reports the ticker (`degraded` when it is stopped or stalled).
+- Health check path: `/api/health`. `/api/health?check=ready` also reports the ticker (`degraded` when it is stopped or stalled).
 - `seed_demo` is idempotent and runs on every start. In production it creates ONLY the users whose `DEMO_*_PASSWORD` variable is set, never
   generates a password, and never mints device keys, so no secret is ever written to the deploy log. Existing users are never modified.
 

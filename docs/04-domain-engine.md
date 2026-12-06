@@ -155,5 +155,5 @@ What the engine does when the world lies or goes quiet. Each row is covered by a
 | Controller reports something other than commanded | `DESIRED_ACTUAL_DIVERGENCE` -> DEGRADED; conflicting greens reported -> FAIL_SAFE immediately |
 | Controller says it is offline | FAIL_SAFE immediately |
 | The process dies at any moment | boot recovery (above) |
-| The ticker thread stalls | reading a junction advances an overdue deadline; `/api/health/ready` reports `degraded` |
+| The ticker thread stalls | reading a junction advances an overdue deadline; `/api/health?check=ready` reports `degraded` |
 

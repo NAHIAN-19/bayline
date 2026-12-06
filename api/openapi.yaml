@@ -691,10 +691,24 @@ paths:
   /api/health:
     get:
       operationId: health_retrieve
-      description: Trivially cheap. Point an uptime pinger or keep-alive cron here.
-        It never touches the database, so it stays green even when the database is
-        down; use `/api/health/ready` to check the database.
-      summary: Liveness (no auth, no database)
+      description: '`GET /api/health` is liveness: trivially cheap, never touches
+        the database, so an uptime pinger or keep-alive cron stays green even when
+        the database is down. `GET /api/health?check=ready` is readiness: it runs
+        one `SELECT 1` (503 when the database is unreachable) and reports the background
+        ticker that advances timers. `status: degraded` (still 200) means the ticker
+        is stopped, stalled for over 10 s, or failing: junction reads still advance
+        overdue deadlines, but someone should look. Unknown query parameters (cache
+        busters) are ignored.'
+      summary: Liveness or readiness (no auth)
+      parameters:
+      - in: query
+        name: check
+        schema:
+          type: string
+          enum:
+          - live
+          - ready
+        description: Default `live`.
       tags:
       - Health
       responses:
@@ -704,28 +718,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/HealthOutput'
           description: ''
-        '429':
+        '400':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
-          description: ''
-  /api/health/ready:
-    get:
-      operationId: health_ready_retrieve
-      description: 'Runs one `SELECT 1` and reports the background ticker that advances
-        timers. 503 when the database is unreachable. `status: degraded` (still 200)
-        means the ticker is stopped, stalled for over 10 s, or failing: junction reads
-        still advance overdue deadlines, but someone should look.'
-      summary: Readiness (checks the database)
-      tags:
-      - Health
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ReadyOutput'
           description: ''
         '429':
           content:
@@ -2130,10 +2127,30 @@ components:
       type: object
       properties:
         status:
+          allOf:
+          - $ref: '#/components/schemas/HealthOutputStatusEnum'
+          description: |-
+            `ok`, or `degraded` (ready check only; still 200) when the ticker is unhealthy.
+
+            * `ok` - ok
+            * `degraded` - degraded
+        db:
           type: string
-          description: Always `ok` while the process is up.
+          description: '`ok`. Only present with `check=ready`.'
+        ticker:
+          allOf:
+          - $ref: '#/components/schemas/TickerOut'
+          description: Only present with `check=ready`.
       required:
       - status
+    HealthOutputStatusEnum:
+      enum:
+      - ok
+      - degraded
+      type: string
+      description: |-
+        * `ok` - ok
+        * `degraded` - degraded
     HistoryEnvelope:
       type: object
       properties:
@@ -2558,27 +2575,6 @@ components:
       - count
       - oldest_wait_seconds
       - weighted
-    ReadyOutput:
-      type: object
-      properties:
-        status:
-          $ref: '#/components/schemas/ReadyOutputStatusEnum'
-        db:
-          type: string
-        ticker:
-          $ref: '#/components/schemas/TickerOut'
-      required:
-      - db
-      - status
-      - ticker
-    ReadyOutputStatusEnum:
-      enum:
-      - ok
-      - degraded
-      type: string
-      description: |-
-        * `ok` - ok
-        * `degraded` - degraded
     RefreshEnvelope:
       type: object
       properties:
