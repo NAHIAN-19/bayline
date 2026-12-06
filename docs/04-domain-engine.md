@@ -127,7 +127,8 @@ pending command with `ack_deadline`, manual/emergency fields, queues (tracks), a
 transaction, so there is no half-applied row.
 On startup (ASGI lifespan), `junction_recover_all(now)` for each active junction, under its lock:
 1. Set `controller_status=UNKNOWN`. The real controller state is unknown after our crash.
-2. Re-dispatch any PENDING command (idempotent by `command_id`) and write `RECOVERY_RESUMED` to the audit log.
+2. Re-dispatch a PENDING command ONLY if it is already the safe ALL_RED (idempotent by `command_id`); a stale GREEN/YELLOW is never
+   re-sent, it is superseded by the recovery ALL_RED (ADR-018). Write `RECOVERY_RESUMED` to the audit log.
 3. Enter DEGRADED (reason RECOVERY): desired -> ALL_RED, issue the safe command, then follow the normal DEGRADED path
    (ACK -> cooldown -> resume AUTOMATIC). So a crash mid-YELLOW restarts at a safe ALL_RED and never produces a conflicting green.
 4. Queues and audit history are already persisted; nothing to rebuild. Idempotent: running recovery twice is harmless.
@@ -138,3 +139,21 @@ Note: Render free spin-down/wake triggers this path; that is accepted (and demon
 CONTROLLER_COMMAND_SENT, CONTROLLER_ACK, CONTROLLER_NACK, CONTROLLER_OFFLINE, CONTROLLER_TIMEOUT, LATE_ACK,
 DESIRED_ACTUAL_DIVERGENCE, EMERGENCY_PREEMPT, EMERGENCY_DURING_FAIL_SAFE, MANUAL_OVERRIDDEN_BY_EMERGENCY, MANUAL_EXPIRED,
 FAIL_SAFE_ENTERED, RECOVERY_RESUMED, JUNCTION_CREATED`.
+
+## Sensor and controller failure fallbacks (ADR-017)
+What the engine does when the world lies or goes quiet. Each row is covered by an end-to-end test (`test_failure_scenarios.py`).
+| Failure | Fallback |
+|---|---|
+| No sensor reports anything (detectors or gateway dead) | **Recall**: after `recall_seconds` (default 120, 0 = off) of GREEN with nothing waiting elsewhere, rotate to the next group in config order, always through YELLOW and ALL_RED. Fixed-time operation, never a stuck green |
+| A sensor is stuck "occupied" (CLEARED never arrives) | A vehicle present longer than `VEHICLE_PRESENCE_MAX_SECONDS` (900) stops counting immediately (the scheduler ignores it), and the ticker expires it and audits `VEHICLE_EXPIRED`. Together with `max_green` and `max_wait` it cannot starve another corridor |
+| An emergency detector never clears | `emergency_timeout_seconds` (120) ends the emergency; normal scheduling resumes |
+| Duplicated, replayed or reordered events | per-vehicle sequence + `event_id` dedupe (see telemetry rules) |
+| A device clock is hours off | wait time uses the server receive time; timestamps outside [-24 h, +60 s] are rejected |
+| An event names a direction the junction does not have | `400`, nothing recorded |
+| Controller never answers | ack timeout -> DEGRADED -> ALL_RED re-sent up to 2 times -> FAIL_SAFE (all red, quiescent, human needed) |
+| Controller answers late | recorded as `LATE_ACK`; counts only if it still matches the desired state |
+| Controller reports something other than commanded | `DESIRED_ACTUAL_DIVERGENCE` -> DEGRADED; conflicting greens reported -> FAIL_SAFE immediately |
+| Controller says it is offline | FAIL_SAFE immediately |
+| The process dies at any moment | boot recovery (above) |
+| The ticker thread stalls | reading a junction advances an overdue deadline; `/api/health/ready` reports `degraded` |
+

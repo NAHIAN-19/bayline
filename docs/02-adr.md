@@ -116,3 +116,25 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
   contradicts "refresh in request body"); (b) refresh token in memory only (no cookie; a page reload logs the operator out).
 - Consequences: the web client is ~all static; docs/09 structure, docs/10 Vercel section and the CLAUDE.md commands/layout lines must be
   updated once the refresh-token choice is approved. Until then docs/09 and docs/10 still describe Next.js.
+
+## ADR-017: Sensor-failure fallbacks (recall rotation, ghost-vehicle expiry)
+- Status: ACCEPTED (2026-12-06, author delegated "choose the best course of action in a real-life scenario").
+- Context: a safety system must stay safe and useful when its inputs are wrong, not only when its inputs are good. The assessment asks
+  for degraded modes for the controller; nothing covered sensors. Two realistic faults: all detectors silent, and one detector stuck
+  "occupied".
+- Decision: (1) `Junction.recall_seconds` (default 120, 0 disables): a GREEN with nothing waiting elsewhere for that long rotates to
+  the next group in config order through the normal clearance. (2) `VEHICLE_PRESENCE_MAX_SECONDS` (default 900): a vehicle present longer
+  than this is a ghost; the scheduler ignores it at once (selector cutoff) and the ticker expires and audits it (`VEHICLE_EXPIRED`).
+  (3) Existing guards stay: `max_green`, `max_wait`, emergency timeout, server-time waits.
+- Consequences: a dead sensor degrades the junction to fixed-time operation instead of freezing it. A genuinely long-queued vehicle is
+  dropped from the queue after 15 minutes; acceptable for a factory yard and tunable. New audit event type `VEHICLE_EXPIRED`.
+
+## ADR-018: Boot recovery re-sends only the safe command
+- Status: ACCEPTED (2026-12-06). Amends the recovery steps in docs/04 and ADR-005.
+- Context: the first recovery design re-dispatched every PENDING command. A pending YELLOW or GREEN from before the crash is a statement
+  about a world that no longer exists; sending it after a restart could move a controller we know nothing about.
+- Decision: recovery re-dispatches a pending command only if it is already ALL_RED. Anything else is superseded by the recovery ALL_RED
+  command. The rule lives in the pure domain (`_Step.recover`), where it is unit-tested; the services simply perform the effects they are given.
+- Consequences: the first words a restarted engine says to the controller are always "all red". Tested for a crash mid-YELLOW, after
+  commit but before dispatch, while GREEN, and in FAIL_SAFE (`test_recovery.py`).
+
