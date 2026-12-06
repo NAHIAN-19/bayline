@@ -7,8 +7,7 @@ Principle: secure by default; never trust client input; fail closed; the databas
   pinned algorithm, `iss`/`aud`, expiry) and then checked against the database in ONE query: the session row exists, the user is active,
   `token_version` matches; the role is read from that row. Revocation is therefore immediate (ADR-007). It also reaches the live stream: the WebSocket ticket names the session, admission re-checks it, and an open stream re-checks it on every heartbeat (15 s) and closes with 4401 once the session ended or the account was deactivated. `iss`/`aud` set, separate `JWT_SIGNING_KEY` env (not the Django SECRET_KEY). Refresh 24 h, rotating + blacklist. In the browser the
   refresh token lives in an HttpOnly + Secure + `SameSite=Strict` cookie named `bayline_refresh`, set by Django itself and scoped to
-  `/api/auth` (ADR-016); the console reaches the API through a same-origin rewrite so the cookie is first party. Refresh also
-  requires an `X-Requested-With` header (a cross-site form cannot send it). Logout does not: it can only sign the caller out, and `SameSite=Strict` already keeps the cookie off cross-site requests. Scripts opt in to the token in the body with
+  `/api/auth` (ADR-016); the console calls the API directly on a sibling subdomain, which is same-site, so the cookie is still first party (ADR-022). Whenever the cookie is what authenticates a refresh or logout, three locks apply: `SameSite=Strict`, an `X-Requested-With` header (a cross-site page cannot send it without a CORS preflight the allow-list refuses), and an `Origin` that is on the allow-list (a compromised sibling subdomain is same-site, so only this one stops it). A wrong Origin is `401 SESSION_EXPIRED`. Scripts opt in to the token in the body with
   `X-Token-Delivery: body`. The access token is only ever held in memory.
 - Machines: `Authorization: Device bl_<prefix8>_<secret>`. Store `key_prefix` + SHA-256 of the secret (secret is high-entropy,
   so a fast hash is correct). Lookup by prefix, compare with `hmac.compare_digest`. Show the key once at creation.
@@ -35,7 +34,7 @@ Principle: secure by default; never trust client input; fail closed; the databas
 | Controller spoofing | `CONTROLLER` device key required (or OPERATOR+ for the simulation panel); `command_id` must belong to that junction and be PENDING/TIMED_OUT |
 | Information leakage | generic 500 body, `DEBUG=False`, no stack traces/SQL in responses, uniform 401/403/404 wording, `X-Request-ID` for support, no secrets/PII in logs |
 | Timing attacks | `compare_digest`; dummy hash for unknown users |
-| CORS / CSRF | token auth in headers (no ambient cookie auth on the API) so CSRF does not apply; CORS allow-list of the exact Vercel origin(s); WS `Origin` checked |
+| CORS / CSRF | token auth in headers (no ambient cookie auth on the API) so CSRF does not apply to it; the one cookie (refresh) has the three locks above; CORS allow-list of the exact console origin; WS `Origin` checked; `ALLOWED_HOSTS` rejects any other `Host`. These constrain **browsers and Host headers only**: `curl` ignores them, so the real gate for everything but `/api/health`, login, refresh, logout and the docs is authentication (docs/10) |
 | XSS / clickjacking (frontend) | React escaping, no `dangerouslySetInnerHTML`, strict CSP + `frame-ancestors 'none'` + `X-Content-Type-Options` + `Referrer-Policy` in `next.config` headers; backend sets the same security headers |
 | DoS | throttles, body cap, `uvicorn --limit-concurrency`, bounded thread pool, bounded DB pool, WS connection cap, small channel capacity |
 | Log injection / PII | structured JSON logs, user input passed as fields not format strings, no passwords/tokens/keys logged |
@@ -43,7 +42,8 @@ Principle: secure by default; never trust client input; fail closed; the databas
 | Secrets | env vars only; `.env` ignored; `.env.example` committed; Render/Vercel dashboards hold prod secrets |
 
 ## Encryption posture (YAGNI, deliberately minimal)
-- In transit: TLS everywhere (Render, Vercel). HSTS in prod.
+- In transit: TLS everywhere. Browser to API over HTTPS (redirect except the liveness probe, HSTS one year with subdomains, `Secure` cookie); WebSocket `wss://` only in production (the handshake is refused unless the proxy says it came over TLS); API to Supabase with `sslmode=require` by default (`verify-full` if the URL asks). Render and Vercel terminate TLS at their edges.
+- Supabase exposes `public` tables over a REST API to its public key unless row level security is on: after every migrate RLS is enabled on our tables and the `anon` and `authenticated` roles are revoked (`app/shared/dataapi.py`, ADR-022).
 - Passwords: Argon2id. Refresh tokens: managed by SimpleJWT blacklist. Device keys: SHA-256 hash only.
 - At rest: no sensitive personal data and no secrets belong in the database (users' emails are the only PII), so
   field-level AES is NOT added. A dependency we do not need would be a liability.
@@ -61,8 +61,12 @@ and Unicode-digit identifier bypass attempts; duplicate/stale events; IDOR (comm
 login error uniformity; refresh rotation and reuse rejection.
 
 ## Client address and rate limits behind proxies
-Per-address limits trust `X-Forwarded-For` only as far as `TRUSTED_PROXY_COUNT` says (the Nth entry from the right). Behind Vercel then Render that is 2, and it is only right for
-traffic that really passes through both. The Render hostname is public, so a caller can reach it directly and then the entry at that position is one they chose: the per-address
-buckets (login per IP + email, `refresh`, `anon`) can be sidestepped by rotating it. Mitigations in place: `login_account` bounds guessing per account regardless of address, authenticated scopes are keyed by
-user or device and not by address, and passwords need 12+ characters and may not be common. Not possible with the free plans: authenticating the Vercel hop with a shared secret header. If you move to a plan with private
-networking or an edge that can inject a header, check that header and reject direct traffic.
+Per-address limits trust `X-Forwarded-For` only as far as `TRUSTED_PROXY_COUNT` says (the Nth entry from the right): **1**, for Render's proxy. The platform hostname is public, so the only address we can believe is the one Render appended; entries
+to its left are whatever the caller sent and are ignored. The remaining risk is a wrong count: too low and everyone behind one address shares a bucket (a nuisance, the safe error), too high and a caller can choose their address and sidestep the per-address buckets
+(login per IP + email, `refresh`, `anon`). Verify after deploying (docs/10, check 5). Authenticated scopes are keyed by user or device, not address, and passwords need 12+ characters and may not be common. There is no per-account login bucket (removed, ADR-022): an attacker who can choose their address
+could therefore guess at one account faster than 5 a minute, bounded only by the Argon2 cost per attempt; if that matters, set the count correctly and consider a per-account bucket then (it has a price: it lets someone keep a victim's login throttled).
+
+## Roles and who assigns them
+Three fixed roles, `VIEWER < OPERATOR < ADMIN`, stored in `accounts_user.role` (not in Supabase). Only an ADMIN assigns them (`POST /api/users`, `PATCH /api/users/{id}`, both audited, ADR-021); there is no sign-up; the first ADMIN comes from `createsuperuser` (docs/10).
+A custom-role builder (roles as data, permissions as rows) is deliberately NOT built: with three roles and one fixed policy it adds a permission catalogue, role CRUD, caching and a privilege-escalation surface (an admin creating a role more powerful than their own) for no stated requirement. The policy lives in one table, `test_permission_matrix.py`, which fails when a route has no decision.
+VIEWER is kept (read-only: junctions, history, live stream, own account). An internal tool still benefits from a person who can watch without being able to act; nobody has to be given it.

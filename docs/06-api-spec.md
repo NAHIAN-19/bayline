@@ -14,6 +14,9 @@ URLs are flat, id-based, at most two levels. Paths below are fixed by the assess
 | 404 | `NOT_FOUND` | junction/command not found (same response for "exists but not allowed" where relevant) |
 | 409 | `TRANSITION_IN_PROGRESS` | conflicting manual request mid-transition |
 | 409 | `COMMAND_NOT_ALLOWED` | command invalid in the current mode (EMERGENCY, DEGRADED, FAIL_SAFE) |
+| 409 | `JUNCTION_OUT_OF_SERVICE` | `RETURN_TO_AUTOMATIC` while the junction is out of service (put it back in service first) |
+| 409 | `JUNCTION_NOT_OUT_OF_SERVICE` | retiring a junction that is still in service |
+| 409 | `CANNOT_MODIFY_SELF` | an administrator changing, or signing out, their own account through the admin endpoints |
 | 409 | `EVENT_ID_CONFLICT` | `event_id` already used for a different junction |
 | 429 | `RATE_LIMITED` | throttled (`Retry-After` header) |
 | 503 | `JUNCTION_BUSY` | lock timeout; retry (`Retry-After: 1`) |
@@ -22,7 +25,7 @@ Every response carries `X-Request-ID`.
 
 ## Roles and scopes
 VIEWER (read junctions, snapshots, history, the live stream, and manage their own account) < OPERATOR (commands, queue hold, simulation, ack,
-telemetry) < ADMIN (create and tune junctions, manage users and device keys). Device keys: `TELEMETRY` (telemetry only), `CONTROLLER` (ack only);
+telemetry, taking a junction out of service and back) < ADMIN (create, tune and retire junctions, manage users and device keys, read the administrative audit log; an ADMIN can also do everything an OPERATOR can, including controlling the lights). Device keys: `TELEMETRY` (telemetry only), `CONTROLLER` (ack only);
 a device is never admitted by role and has no read access. The role is read from the database on every request, so a demotion or deactivation applies at once.
 The complete caller x route table is enforced by `app/shared/tests/test_permission_matrix.py`.
 
@@ -32,8 +35,8 @@ Access token: 10 minutes, checked against the database on every request (the ses
 | Endpoint | Auth | Throttle | Notes |
 |---|---|---|---|
 | `POST /api/auth/login` `{email, password}` | none | `login` | `{access, expires_in, user}` (+ `refresh` with `X-Token-Delivery: body`); one generic error for every failure; constant work factor; starts a session (one per device) |
-| `POST /api/auth/refresh` | refresh token (cookie or body) | `refresh` | rotates inside the same session; the old token is blacklisted; presenting an already-used token ends that sign-in (15 s grace for two tabs racing) |
-| `POST /api/auth/logout` `{refresh?, everywhere?}` | none (token) | `auth` | quiet for a plain sign-out; `everywhere: true` rotates `token_version`, deletes every session, and answers 401 `SESSION_EXPIRED` when there is no usable refresh token |
+| `POST /api/auth/refresh` | refresh token (cookie or body); the cookie is honoured only with `X-Requested-With` AND an `Origin` on the CORS allow-list (else 401 `SESSION_EXPIRED`) | `refresh` | rotates inside the same session; the old token is blacklisted; presenting an already-used token ends that sign-in (15 s grace for two tabs racing) |
+| `POST /api/auth/logout` `{refresh?, everywhere?}` | none (token) | `auth` | quiet for a plain sign-out (when the cookie does the work the `Origin` must be on the allow-list, as for refresh); `everywhere: true` rotates `token_version`, deletes every session, and answers 401 `SESSION_EXPIRED` when there is no usable refresh token |
 | `GET /api/auth/me` | any role | `read` | `{id, email, role}` |
 | `GET /api/auth/sessions` | any role | `auth` | my signed-in devices, newest activity first, the current one marked |
 | `DELETE /api/auth/sessions/{id}` | any role | `auth` | sign one device out; 404 for a session that is not mine |
@@ -41,8 +44,8 @@ Access token: 10 minutes, checked against the database on every request (the ses
 | `POST /api/auth/ws-ticket` | any role | `auth` | `{ticket, expires_in: 30}` |
 
 ## Junctions
-**`GET /api/junctions`** VIEWER, scope `read`. List: `[{id, code, name, mode, controller_status, updated_at}]`. Query: `search` (substring of code or name, wildcards are literal),
-`mode`, `controller_status`, `sort` (`code` default, `name`, `mode`, `updated_at`; prefix `-` for descending), `limit` (1-100, default 100). Unknown parameters and values -> 400.
+**`GET /api/junctions`** VIEWER, scope `read`. List: `[{id, code, name, status, mode, controller_status, updated_at}]`. Query: `search` (substring of code or name, wildcards are literal),
+`mode`, `controller_status`, `status` (`ACTIVE`, `OUT_OF_SERVICE`, `RETIRED`; retired junctions are hidden unless asked for), `sort` (`code` default, `name`, `mode`, `updated_at`; prefix `-` for descending), `limit` (1-100, default 100). Unknown parameters and values -> 400.
 
 **`POST /api/junctions`** ADMIN, scope `junction_create` 10/min. Body:
 ```json
@@ -61,6 +64,11 @@ Validation: 2-8 groups; 1-8 directions per group; directions `[A-Z][A-Z0-9_]{0,7
 **`PUT /api/junctions/{id}/queue-hold`** OPERATOR+, scope `command`. Body `{ttl_seconds?}` (60-14400, default 1800). Pauses ghost-vehicle expiry while the sensors are right but vehicles are really stuck
 (accident, roadworks); never changes a signal. Ends after the TTL or with `DELETE`; afterwards every vehicle gets a fresh expiry window. Audited as `QUEUE_HOLD_SET`. **`DELETE /api/junctions/{id}/queue-hold`** ends it now
 (no-op when none is active; `QUEUE_HOLD_RELEASED`).
+
+**`PUT /api/junctions/{id}/status`** OPERATOR+, scope `command`. Body `{status: "OUT_OF_SERVICE"|"ACTIVE", reason?}`; `reason` (<= 200) is required for `OUT_OF_SERVICE`. Takes a junction out of service (accident, roadworks) or puts it back (ADR-020).
+Out: the engine drives it to the safe all red and holds it there (mode `FAIL_SAFE`): nothing progresses on its own, manual green and `RETURN_TO_AUTOMATIC` are refused (`409 JUNCTION_OUT_OF_SERVICE`), sensors keep reporting and queues keep counting.
+Back: the junction resumes AUTOMATIC if the controller confirms all red, otherwise it stays `FAIL_SAFE` and an operator finishes with `RETURN_TO_AUTOMATIC`. The same status again changes nothing. Audited (`JUNCTION_OUT_OF_SERVICE` / `JUNCTION_IN_SERVICE` in the junction history, `JUNCTION_STATUS_CHANGED` in the admin log) with who and why.
+**`DELETE /api/junctions/{id}`** ADMIN, scope `junction_create`. Retires the junction: allowed only when it is `OUT_OF_SERVICE` (`409 JUNCTION_NOT_OUT_OF_SERVICE` otherwise). Its history is immutable (ADR-012) so it is retired, not erased: status `RETIRED`, commands, telemetry, acks and edits answer 404, the ticker and boot recovery skip it, lists hide it, its snapshot and history stay readable, its code stays reserved. No undo through the API.
 
 **`GET /api/junctions/{id}`** VIEWER. Snapshot (also pushed over WS):
 ```json
@@ -104,6 +112,9 @@ Small tables, so lists use `limit` (1-100) and `offset` pages: `{items, total, l
 | `GET /api/devices` | query: `search` (name), `scope`, `is_active`, `sort`, `limit`, `offset` |
 | `POST /api/devices` `{name, scope}` | 201; the plaintext key `bl_<prefix>_<secret>` is in this response ONLY and is stored hashed |
 | `PATCH /api/devices/{id}` `{name?, is_active?}` | deactivating revokes the key immediately |
+| `POST /api/devices/{id}/rotate-key` | replaces the key in place (it leaked, or someone who knew it left): the old one stops working at once, the new plaintext is in this response ONLY, the device keeps its name, scope and history, a revoked device stays revoked |
+| `POST /api/users/{id}/sign-out` | signs that person out of every device at once (their access tokens fail on the next request and their live streams close); the account stays usable. Not for yourself (409 `CANNOT_MODIFY_SELF`). `{sessions_ended}` |
+| `GET /api/audit-log` | the administrative audit log (ADR-021), newest first: `{items: [{id, occurred_at, action, target_type, target_id, target_label, detail, correlation_id, actor: {id, email}\|null}], total, limit, offset}`. Query: `search` (target, actor email or action), `action`, `target_type` (`USER`, `DEVICE`, `JUNCTION`), `actor_id`, `from`, `to`, `sort` (`newest` default, `oldest`), `limit`, `offset`. Scope `admin_read` |
 
 ## Telemetry
 **`POST /api/telemetry/events`** OPERATOR+ or Device(`TELEMETRY`), scope `telemetry` 600/min per principal.
@@ -148,7 +159,6 @@ edge, so there is no moment when twice the limit gets through.
 | Scope | Sustained | Burst | Used by |
 |---|---|---|---|
 | `login` | 5/min | 5 | login (per IP + email), password change |
-| `login_account` | 15/min | 15 | login, per account whatever the address (bounds guessing if the client address is forged, see docs/07) |
 | `refresh` | 30/min | 10 | token refresh |
 | `auth` | 60/min | 20 | logout, ws-ticket, sessions |
 | `read` | 300/min | 60 | all GETs for signed-in users |

@@ -101,6 +101,7 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
 ## ADR-013: Deployment topology
 - Decision: Vercel (frontend) + Render free web service (backend) + Postgres (Render free, or Neon/Supabase if reviewers may
   look after 30 days). cron-job.org pings `/api/health` every ~10 min. See `10-deployment.md`.
+- Amended by ADR-022 (2026-12-07): the database is Supabase and the console calls the API directly on its own subdomain (no Vercel rewrite).
 
 ## ADR-014: Testing strategy
 - Decision: pytest + pytest-django on real Postgres. Domain tests are pure (no DB marker). Hypothesis state-machine
@@ -120,7 +121,7 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
 - Decision (stack): Vite + React + TypeScript (strict) + React Router + Tailwind + `@tanstack/react-query` + `zod` + `react-hook-form`
   + `sonner` + Radix primitives; tests with `vitest` + Testing Library. Env names `VITE_API_URL`, `VITE_WS_URL`. Hosting stays Vercel (static).
 - Decision (refresh token): **Django sets the cookie itself** (`bayline_refresh`: HttpOnly, Secure in prod, `SameSite=Strict`, `Path=/api/auth`) and
-  the Vercel deployment rewrites `/api/*` to Render so the browser sees one origin. Refresh and logout require an `X-Requested-With` header.
+  the Vercel deployment rewrites `/api/*` to Render so the browser sees one origin (**superseded by ADR-022**: the console now calls the API directly, same-site, with an Origin check). Refresh requires an `X-Requested-With` header.
   Scripts and Postman opt in to the refresh token in the response body with `X-Token-Delivery: body`. The access token is memory-only.
   The WebSocket does not use the cookie: it takes a 30 s signed ticket from `POST /api/auth/ws-ticket` and connects straight to Render (a
   rewrite cannot carry WebSockets), guarded by an Origin allow-list.
@@ -181,3 +182,30 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
   connection counts and the per-user cap are per worker (limits are divided by `WEB_CONCURRENCY`, so totals stay close). A long
   PostgreSQL outage pauses fan-out until the listener reconnects; clients already poll every 2 s while disconnected, so the console
   recovers on its own. `/api/health?check=ready` reports `role` and `leader_present`; a standby reports `degraded` while no process holds the lock (a standby polls every 2 s, so the gap after a crash is short).
+
+## ADR-020: Junction lifecycle: out of service, retired
+- Status: ACCEPTED (2026-12-07), under the author's request ("incase of accident or such that side can be deactivated and manually handled", "admin should be able to crud junction") and delegation of the details.
+- Context: a junction could be created and tuned but never taken out of use. An accident or roadworks needs the lights held safe while people direct traffic by hand, and a junction created by mistake needs removing without breaking the immutable history (ADR-012).
+- Decision: `Junction.status` is `ACTIVE`, `OUT_OF_SERVICE` or `RETIRED` (the unused `is_active` flag is removed).
+  1. `OUT_OF_SERVICE` is a status, not a new engine mode: the engine is told to enter FAIL_SAFE (all red, no progression, a human decides: `on_out_of_service`, pure and tested without a database). Reusing FAIL_SAFE means no new mode for the console, the history filters or the recovery code, and the engine keeps its one safe-state implementation. A flag on the junction additionally refuses `RETURN_TO_AUTOMATIC` (`409 JUNCTION_OUT_OF_SERVICE`), so the safe state cannot be cancelled by accident. Sensors keep reporting and queues keep counting, so the queue is right when it returns.
+  2. Taking a junction out and putting it back is an OPERATOR action (`PUT /api/junctions/{id}/status`), not ADMIN: the person on shift is who sees the accident and must act first, and the move is towards the safe state. Putting it back resumes AUTOMATIC only if the controller confirms all red; otherwise it stays FAIL_SAFE and an operator finishes with `RETURN_TO_AUTOMATIC`. Both directions are audited with who and why.
+  3. "Delete" is retirement (`DELETE /api/junctions/{id}`, ADMIN): allowed only from `OUT_OF_SERVICE`, so a running junction cannot vanish. The audit rows have a PROTECT foreign key and a trigger that refuses deletes (ADR-012), so a real delete is impossible by design. `RETIRED` junctions are hidden from lists, refuse commands, telemetry and edits (404), are skipped by the ticker and boot recovery, keep a readable snapshot and history, and keep their code reserved. There is no undo through the API.
+- Rejected: a new engine `Mode` (touches every consumer of the mode enum and the PDF's listed modes for little gain); ADMIN-only status changes (the wrong person is on shift when it matters); deleting rows (breaks ADR-012).
+- Consequences: the junction list and snapshot gain `status`, `status_reason`, `status_changed_at` (additive: the console ignores unknown fields). The frontend needs a control for it (held for the frontend pass).
+
+## ADR-021: Administrative audit log
+- Status: ACCEPTED (2026-12-07), under the author's request ("admin actions should be properly audited and shown to admins").
+- Decision: a second append-only table, `AdminAuditEntry` (same `ImmutableModel` plus trigger as ADR-012), records who changed accounts, device keys and junctions: user created, updated (with old and new role or status; a password reset as the word `reset`), signed out; device created, updated, key rotated (never the key); junction created, updated, status changed, retired. Each entry is written in the same transaction as the change, so an unrecorded admin action cannot happen (a test breaks the writer and asserts the change rolls back). `GET /api/audit-log` (ADMIN) lists it with search, filters, sort and offset paging.
+  Operator status changes are included: they are the most consequential change an OPERATOR can make. The first administrator (`createsuperuser`) is recorded as a system action (actor null).
+- Why a second table: `AuditLog` is per junction and keyset-paged by junction; accounts and devices belong to no junction, and the readers differ (operators read history; only admins read this).
+- Not recorded: sign-ins, password changes by the user themselves, failed attempts (they go to the security log). A log of those is a separate decision.
+
+## ADR-022: Deployment: direct API on its own subdomain, Supabase session pooler, TLS everywhere
+- Status: ACCEPTED (2026-12-07). Supersedes the Vercel-rewrite part of ADR-016 and the database choice in ADR-013. Under the author's statement: the console will live at `bayline.norela.dev`, the API at `bayline-api.norela.dev`, the database on Supabase.
+- Decision:
+  1. The browser calls the API directly (CORS, exact origin, credentials). Both names share a registrable domain, so they are same-site and the `SameSite=Strict` refresh cookie still works. Cookie use is additionally restricted to our console: the refresh/logout calls need `X-Requested-With` and an `Origin` on the allow-list (siblings under the same registrable domain are same-site, so `SameSite` alone would not stop a compromised sibling).
+  2. Database: Supabase **session pooler** (port 5432), because the listener (`LISTEN/NOTIFY`, ADR-019) and the leader lock (session advisory lock, ADR-019) need session state that a transaction-mode pooler drops. Timeouts are sent as SQL after connecting, not as startup options, which poolers refuse. TLS is on by default for a remote database in production. Supabase's public REST "Data API" is shut out of our tables after every migrate (row level security on, `anon` and `authenticated` revoked), because it exposes `public` tables to the public key by default.
+  3. Production admits only TLS: HTTPS redirect (not for the liveness probe) and HSTS; WebSocket handshakes must arrive over TLS (via `X-Forwarded-Proto`) from an allowed origin; `ALLOWED_HOSTS` is the API name plus Render's own hostname.
+  4. `TRUSTED_PROXY_COUNT=1` (Render only). The per-account login bucket (`login_account`) is removed at the author's request ("per account login limit might not be needed right now"): the forged-address caveat in docs/07 stays, and the answer is the same as before (use the platform's address, verify after deploying).
+- Rejected: keeping the Vercel rewrite (an extra hop, a longer address chain, one more place to misconfigure; WebSockets could not use it anyway); the direct Supabase host (IPv6-only without a paid add-on); the transaction pooler (breaks ADR-019); a shared-secret header from a gateway (cannot be added by static hosting; see docs/10).
+- Consequences: nothing here was verified on the real platforms; docs/10 lists the post-deploy checks.

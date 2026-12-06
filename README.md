@@ -22,7 +22,7 @@ Each item is ticked only if it works in this repository and has automated tests.
 - [x] 9. Operational dashboard (live junction view, desired versus actual signals, alerts): `frontend/src/features/dashboard/`, `IntersectionView.test.tsx`
 - [x] 10. Real-time UI updates (WebSocket with polling fallback) and simulation panel: `frontend/src/realtime/`, `frontend/src/features/simulation/`, `tests/test_websocket.py`
 - [x] 11. Frontend error handling (backend offline, invalid commands): `components/ErrorBanner.tsx`, `lib/errors.ts`, `lib/useGuardedMutation.ts`
-- [x] 12. Automated unit and integration tests: 902 backend tests, 243 frontend tests
+- [x] 12. Automated unit and integration tests: 1074 backend tests, 243 frontend tests
 
 Stack: Django 6.1, Django REST Framework, Channels (WebSockets), PostgreSQL, Vite, React, React Router, Tailwind, TanStack Query.
 Concurrency strategy: database row locking (`SELECT ... FOR UPDATE`). UI update mechanism: WebSockets, with polling fallback.
@@ -69,8 +69,9 @@ npm run dev        # http://localhost:5173, proxies /api and /ws to localhost:80
 npm run lint && npm run typecheck && npm test && npm run build
 ```
 
-Start the backend first. Sign in with one of the seeded demo users. In production, set the host in `frontend/vercel.json` and
-`VITE_WS_URL=wss://<backend-host>` (Vercel rewrites do not proxy WebSockets); see `docs/10-deployment.md`.
+Start the backend first. Sign in with one of the seeded demo users. In production set `VITE_API_URL` and `VITE_WS_URL` in the Vercel project
+(the console at `bayline.norela.dev` calls the API at `bayline-api.norela.dev` directly); see `docs/10-deployment.md`.
+To create your own first administrator: `python manage.py createsuperuser` (it makes an ADMIN).
 
 ## 1. Architecture and concurrency strategy
 
@@ -222,7 +223,7 @@ The operator console is done and tested: lint, type check, 243 tests and a produ
 contracts were checked against the running backend. It has not been inspected visually in a browser, and the layout of very wide
 junctions (8 or more arms) is checked for geometry only.
 
-Not done: the actual deployment and post-deploy verification. The Render Blueprint (`render.yaml`) and Vercel config (`frontend/vercel.json`) are written but have never been run (see `docs/10-deployment.md`).
+Not done: the actual deployment and post-deploy verification. The Render Blueprint (`render.yaml`, database on Supabase) and Vercel config (`frontend/vercel.json`) are written but have never been run (see `docs/10-deployment.md`). The console has not yet been updated for the newest backend features (junction out-of-service and retire, sign-out of a user, device key rotation, the administrative audit log, and making the console call the backend less often): the backend and API are done and tested, the screens are the next pass.
 
 Next steps if this were extended: MQTT or another real device bridge instead of HTTP telemetry; partitioning the audit log by
 month; shared rate-limit state across workers (today each worker keeps its own buckets); green-wave coordination between

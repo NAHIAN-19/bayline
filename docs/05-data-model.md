@@ -18,7 +18,7 @@ SimpleJWT blacklist tables (`token_blacklist`) hold outstanding/blacklisted refr
 `all_red_seconds` (CHECK >= 2), `min_green_seconds`, `max_green_seconds`, `ack_timeout_seconds`,
 `starvation_threshold_seconds`, `max_wait_seconds`, `manual_ttl_default_seconds`, `emergency_timeout_seconds`,
 `max_degraded_retries` (default 2), `degraded_cooldown_seconds` (default 10), `recall_seconds` (default 120, 0 = off), `presence_max_seconds` (default 1800; 0 = never expire waiting vehicles, else 60-86400, CHECK `junction_presence_range`; ADR-017), `ack_latency_ms` (default 300; only used by the
-simulated AUTO controller) (CHECKs for sane ranges, `max_green > min_green`), `controller_mode` (`AUTO|MANUAL`), `is_active`, timestamps.
+simulated AUTO controller) (CHECKs for sane ranges, `max_green > min_green`), `controller_mode` (`AUTO|MANUAL`), `status` (`ACTIVE|OUT_OF_SERVICE|RETIRED`, CHECK; ADR-020), `status_reason` (<= 200; null exactly while ACTIVE, CHECK `junction_status_reason_matches`), `status_changed_at`, timestamps. (The old `is_active` flag is gone: it had no way to be set.)
 **JunctionState** (1:1 with Junction, PK = `junction_id`; THE LOCK TARGET): `mode`, `phase`, `active_group` (nullable),
 `target_group` (nullable), `desired_signals` JSONB, `actual_signals` JSONB, `controller_status`, `phase_started_at`,
 `next_wakeup_at` (nullable), `manual_group`, `manual_expires_at`, `emergency_group`, `emergency_started_at`,
@@ -48,6 +48,10 @@ Immutability: model blocks update/delete AND a migration `RunSQL` adds a trigger
 Indexes (all serve keyset pagination `id DESC`): `(junction, id DESC)`; `(junction, event_type, id DESC)`;
 partial `(junction, direction, id DESC) WHERE direction IS NOT NULL`; `(junction, mode, id DESC) WHERE mode IS NOT NULL`.
 Do not add speculative indexes. Each index above maps to a documented filter.
+
+**AdminAuditEntry** (`ImmutableModel`, ADR-021): `id` bigint PK identity, `occurred_at` (`db_default=now()`), `actor` FK to User (PROTECT; null = done by the system, for example `createsuperuser`), `action` (CHECK, `USER_CREATED|USER_UPDATED|USER_SIGNED_OUT|DEVICE_CREATED|DEVICE_UPDATED|DEVICE_KEY_ROTATED|JUNCTION_CREATED|JUNCTION_UPDATED|JUNCTION_STATUS_CHANGED|JUNCTION_RETIRED`),
+`target_type` (CHECK `USER|DEVICE|JUNCTION`), `target_id` (<= 64), `target_label` (<= 120: the email, device name or junction code AT THE TIME), `detail` JSONB (`{"changes": {field: {"from", "to"}}}`; never a password or a key: a password reset is the word `reset`),
+`correlation_id` UUID (nullable; the request id when it is a UUID). Indexes `(action, id DESC)`, `(target_type, id DESC)`, `(actor, id DESC)`. A Postgres trigger rejects UPDATE and DELETE, as for `AuditLog`. Written in the same transaction as the change it records.
 
 ## Query patterns (all must be index-supported)
 | Use | Query shape | Index |

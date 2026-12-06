@@ -69,9 +69,8 @@ focus, labelled controls, an `aria-live="polite"` region announces mode and phas
   Concurrent 401s share one refresh.
 - The only thing in `localStorage` is the selected junction id.
 - No secrets in client code: only `VITE_API_URL` and `VITE_WS_URL`, both optional. Never `dangerouslySetInnerHTML`.
-- Same-origin API: Vite's dev proxy in development, a Vercel rewrite of `/api/*` to Render in production (`vercel.json`; replace the
-  placeholder host). Vercel rewrites do not proxy WebSockets, so production sets `VITE_WS_URL=wss://<render-host>`. The ticket travels in the
-  query string, which is why a cross-origin socket works and the SameSite cookie is unaffected.
+- API origin: Vite's dev proxy in development; in production the console calls the API directly (`VITE_API_URL=https://bayline-api.norela.dev`, `VITE_WS_URL=wss://bayline-api.norela.dev`, ADR-022). The two names are same-site, so the `SameSite=Strict`
+  refresh cookie still works (refresh and logout send `credentials: 'include'`, `X-Requested-With`, and the browser adds `Origin`, which the backend checks). The WebSocket ticket travels in the query string.
 - Forms validate with zod; the server remains the authority.
 
 ## Tests (Vitest, 243 tests in 24 files)
