@@ -37,8 +37,10 @@ def principal(role="VIEWER", email=None):
     return Principal("user", user.pk, role=role, session_id=str(session.pk))
 
 
-def communicator(junction_id, ticket, origin=ORIGIN):
+def communicator(junction_id, ticket, origin=ORIGIN, proto=None):
     headers = [(b"origin", origin)] if origin else []
+    if proto:
+        headers.append((b"x-forwarded-proto", proto))
     path = f"/ws/junctions/{junction_id}/" + (f"?ticket={ticket}" if ticket is not None else "")
     return WebsocketCommunicator(websocket_application, path, headers=headers)
 
@@ -143,6 +145,19 @@ def test_a_foreign_origin_is_refused_even_with_a_valid_ticket():
 def test_a_missing_origin_is_refused():
     junction = make_junction("A")
     assert run(close_code(communicator(junction.pk, ws_ticket_issue(principal()), origin=None))) == 403
+
+
+@pytest.mark.parametrize(("proto", "expected"), [(None, 403), (b"http", 403), (b"https", None)])
+def test_in_production_the_stream_only_opens_over_tls(settings, proto, expected):
+    """TLS ends at the platform's proxy, which tells us what the browser used. A plain ws:// handshake would carry the ticket
+    in clear text, so it is refused (the dev server has no proxy and is exempt)."""
+    settings.IS_PROD = True
+    junction = make_junction("A")
+    comm = communicator(junction.pk, ws_ticket_issue(principal()), proto=proto)
+    if expected is None:
+        assert run(comm.connect())[0] is True
+    else:
+        assert run(close_code(comm)) == expected
 
 
 def test_a_sixth_connection_for_one_user_is_refused():

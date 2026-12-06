@@ -11,6 +11,7 @@ from app.shared.permissions import Principal
 
 pytestmark = pytest.mark.django_db
 PASSWORD = "correct horse battery staple"
+BROWSER = {"HTTP_ORIGIN": settings.CORS_ALLOWED_ORIGINS[0], "HTTP_X_REQUESTED_WITH": "bayline-console"}
 BODY = {"HTTP_X_TOKEN_DELIVERY": "body"}
 
 
@@ -125,8 +126,39 @@ def test_cookie_refresh_requires_the_csrf_header_and_rotates_the_cookie(client, 
     make_user("OPERATOR")
     login(client)
     assert client.post("/api/auth/refresh", {}, format="json").status_code == 401  # no X-Requested-With
-    r = client.post("/api/auth/refresh", {}, format="json", HTTP_X_REQUESTED_WITH="bayline-console")
+    r = client.post("/api/auth/refresh", {}, format="json", **BROWSER)
     assert r.status_code == 200 and "refresh" not in r.json()["data"] and "bayline_refresh" in r.cookies
+
+
+# ------------------------------------------------------------------------------ the cookie is only for our own console
+FOREIGN = {"HTTP_ORIGIN": "https://evil.example", "HTTP_X_REQUESTED_WITH": "bayline-console"}
+
+
+@pytest.mark.parametrize(
+    "extra", [FOREIGN, {"HTTP_X_REQUESTED_WITH": "bayline-console"}], ids=["foreign-origin", "no-origin"]
+)
+def test_the_refresh_cookie_is_refused_to_any_page_that_is_not_our_console(client, make_user, extra):
+    """The cookie is SameSite=Strict and the call needs a custom header; the Origin allow-list is the third lock, the one that
+    still holds if a sibling subdomain is ever compromised (siblings are same-site, so SameSite alone does not stop them)."""
+    make_user("OPERATOR")
+    login(client)
+    r = client.post("/api/auth/refresh", {}, format="json", **extra)
+    assert r.status_code == 401 and r.json()["error"]["code"] == "SESSION_EXPIRED"
+
+
+def test_a_refresh_token_sent_in_the_body_needs_no_origin(client, make_user):
+    """Scripts and Postman have no Origin and no cookie: the token in the body is the credential (X-Token-Delivery: body)."""
+    make_user("OPERATOR")
+    token = login(client, **BODY).json()["data"]["refresh"]
+    assert client.post("/api/auth/refresh", {"refresh": token}, format="json", **BODY).status_code == 200
+
+
+def test_signing_out_with_the_cookie_is_refused_to_a_foreign_page(client, make_user):
+    make_user("OPERATOR")
+    login(client)
+    assert client.post("/api/auth/logout", {}, format="json", **FOREIGN).status_code == 401
+    assert client.post("/api/auth/refresh", {}, format="json", **BROWSER).status_code == 200, "the sign-in is untouched"
+    assert client.post("/api/auth/logout", {}, format="json", **BROWSER).status_code == 200
 
 
 def test_refresh_fails_for_a_deactivated_user(client, make_user):

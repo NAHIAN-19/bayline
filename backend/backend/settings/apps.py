@@ -8,7 +8,7 @@ INSTALLED_APPS = [
     "corsheaders",
     "drf_spectacular",
     "rest_framework_simplejwt.token_blacklist",
-    "app.shared",
+    "app.shared.apps.SharedConfig",
     "app.accounts",
     "app.junctions",
     "app.telemetry",

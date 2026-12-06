@@ -1,3 +1,4 @@
+from django.conf import settings
 from drf_spectacular.utils import OpenApiExample, OpenApiParameter, extend_schema
 from rest_framework import serializers
 
@@ -57,6 +58,14 @@ def _token_payload(issued: services.IssuedTokens, *, body: bool) -> dict:
     if body:
         data["refresh"] = issued.refresh
     return data
+
+
+def _require_our_console(request) -> None:
+    """The refresh cookie is for our own console only. Browsers always send `Origin` on a POST and a page cannot forge it, so a
+    page on any other origin (a compromised sibling subdomain included: siblings are same-site, which SameSite does not
+    stop) is refused even if the browser attaches the cookie."""
+    if request.headers.get("Origin") not in settings.CORS_ALLOWED_ORIGINS:
+        raise Unauthenticated("This origin may not use the session cookie.", code="SESSION_EXPIRED")
 
 
 def _wants_body(request) -> bool:
@@ -128,6 +137,7 @@ class RefreshApi(PublicApi):
         if token is None:
             if not request.headers.get("X-Requested-With"):
                 raise Unauthenticated("Missing X-Requested-With header.", code="SESSION_EXPIRED")
+            _require_our_console(request)
             token = request.COOKIES.get(REFRESH_COOKIE, "")
         issued = services.tokens_refresh(refresh_token=token)
         return _finish(self, request, issued, "Session refreshed.")
@@ -159,6 +169,8 @@ class LogoutApi(PublicApi):
     def post(self, request):
         data = self.InputSerializer(data=request.data or {})
         data.is_valid(raise_exception=True)
+        if not data.validated_data.get("refresh") and request.COOKIES.get(REFRESH_COOKIE):
+            _require_our_console(request)  # the cookie is doing the work: only our console may use it
         services.tokens_revoke(
             refresh_token=data.validated_data.get("refresh") or request.COOKIES.get(REFRESH_COOKIE),
             everywhere=data.validated_data["everywhere"],

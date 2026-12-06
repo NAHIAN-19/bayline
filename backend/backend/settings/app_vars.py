@@ -48,3 +48,6 @@ WS_HEARTBEAT_SECONDS = env.float(
 )  # the console treats 2 missed beats as a dead stream
 WS_MAX_CONNECTIONS_PER_USER = env.int("WS_MAX_CONNECTIONS_PER_USER", default=5)
 WS_MAX_MESSAGE_BYTES = 1024  # the stream is read-only; clients have nothing legitimate to send
+
+# Supabase's REST "Data API" roles. After every migrate they are shut out of our tables (app/shared/dataapi.py); no-op elsewhere.
+DATA_API_ROLES = ("anon", "authenticated")
