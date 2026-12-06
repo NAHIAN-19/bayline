@@ -1,11 +1,17 @@
-"""Per-scope rate limits keyed by principal (user id / device key id), else client address. Counters are in-process (docs/06)."""
+"""Per-scope token-bucket rate limits keyed by principal (user id / device key id), else client address. In process (docs/06)."""
 
 from __future__ import annotations
 
+import hashlib
+import threading
+import time
+
 from django.conf import settings
-from rest_framework.throttling import SimpleRateThrottle
+from django.core.cache import cache
+from rest_framework.throttling import BaseThrottle
 
 from .permissions import principal_of
+from .ratelimit import bucket_params, take
 
 
 def client_ip(request) -> str:
@@ -18,28 +24,45 @@ def client_ip(request) -> str:
     return chain[-trusted] if len(chain) >= trusted else remote
 
 
-class ScopedThrottle(SimpleRateThrottle):
-    def __init__(self):  # the rate depends on the view's scope, so it is resolved per request
-        pass
+class ScopedThrottle(BaseThrottle):
+    """Token bucket per (scope, caller). The caller is the user or device key; anonymous endpoints use the client address.
+
+    The bucket is read, spent and written under one process lock, so concurrent requests cannot both spend the same token."""
+
+    BUCKETS: dict | None = None  # tests may override; defaults to settings.THROTTLE_BUCKETS
+    _lock = threading.Lock()
+
+    def __init__(self):
+        self._wait = 0
+
+    def identity(self, request) -> str:
+        principal = principal_of(request)
+        return principal.key if principal else f"ip:{client_ip(request)}"
 
     def allow_request(self, request, view):
-        self.scope = getattr(view, "throttle_scope", None)
-        if not self.scope:
+        scope = getattr(view, "throttle_scope", None)
+        if not scope:
             return True
-        self.rate = self.get_rate()
-        self.num_requests, self.duration = self.parse_rate(self.rate)
-        return super().allow_request(request, view)
+        per_minute, burst = (self.BUCKETS or settings.THROTTLE_BUCKETS)[scope]
+        capacity, refill = bucket_params(per_minute=per_minute, burst=burst, workers=settings.WEB_CONCURRENCY)
+        digest = hashlib.sha256(self.identity(request).encode()).hexdigest()[:32]
+        key = f"tb:{scope}:{digest}"
+        now = time.time()
+        with self._lock:
+            tokens, last = cache.get(key) or (None, now)
+            allowed, tokens, stored_at, self._wait = take(
+                tokens, last, now=now, capacity=capacity, refill_per_second=refill
+            )
+            cache.set(key, (tokens, stored_at), timeout=int(capacity / refill) + 60)
+        return allowed
 
-    def get_cache_key(self, request, view):
-        principal = principal_of(request)
-        ident = principal.key if principal else f"ip:{client_ip(request)}"
-        return self.cache_format % {"scope": self.scope, "ident": ident}
+    def wait(self):
+        return self._wait or None
 
 
 class LoginThrottle(ScopedThrottle):
     """5/min per IP + email: slows guessing against one account and protects the server from hashing DoS."""
 
-    def get_cache_key(self, request, view):
+    def identity(self, request) -> str:
         email = request.data.get("email", "") if hasattr(request.data, "get") else ""
-        email = str(email).strip().lower()[:254]
-        return self.cache_format % {"scope": self.scope, "ident": f"{client_ip(request)}|{email}"}
+        return f"{client_ip(request)}|{str(email).strip().lower()[:254]}"

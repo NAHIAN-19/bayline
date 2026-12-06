@@ -111,7 +111,23 @@ allow-list, junction exists. Max 5 connections per user. Close codes: 4401 unaut
 Server -> client messages: `{"type":"snapshot","version":n,"data":<snapshot>}` on connect and after every commit;
 `{"type":"audit","data":<history item>}` per new audit entry. Messages <= 16 KB. Clients send nothing (ignored/closed if they do).
 
-## Rate-limit scopes (defaults in `app_vars.py`)
-`login 5/min`, `refresh 30/min`, `auth 60/min`, `read 300/min`, `command 30/min`, `telemetry 600/min`, `ack 120/min`,
-`junction_create 10/min`, `anon 30/min` (health). Keyed by principal (user id or device key id), else client IP (django-ipware,
-trusted-proxy aware). Counters are in-memory (single process); a shared cache is the upgrade path.
+## Rate limits: token buckets (`THROTTLE_BUCKETS` in `app_vars.py`)
+Each scope is a bucket: it holds `burst` tokens and refills at the sustained rate; every request spends one. A client can burst, then is held
+to the steady rate; when the bucket is empty the answer is `429 RATE_LIMITED` with `Retry-After` = seconds until one token exists. No window
+edge, so there is no moment when twice the limit gets through.
+
+| Scope | Sustained | Burst | Used by |
+|---|---|---|---|
+| `login` | 5/min | 5 | login (per IP + email), password change |
+| `refresh` | 30/min | 10 | token refresh |
+| `auth` | 60/min | 20 | logout, ws-ticket, sessions |
+| `read` | 300/min | 60 | all GETs for signed-in users |
+| `command` | 30/min | 10 | commands, queue hold |
+| `telemetry` | 600/min | 100 | telemetry events |
+| `ack` | 120/min | 30 | controller acks |
+| `junction_create` | 10/min | 5 | junction create and tune |
+| `admin_read` / `admin_write` | 120 / 30 per min | 30 / 10 | users and devices |
+| `anon` | 30/min | 10 | health |
+
+Keyed by principal (user id or device key id), else client IP (trusted-proxy aware, `TRUSTED_PROXY_COUNT`). Buckets live in process memory;
+with `WEB_CONCURRENCY` workers each worker keeps its own and enforces 1/N of the numbers (capacity rounds up), so the total stays about the same.

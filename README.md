@@ -246,7 +246,7 @@ Refresh token is an HttpOnly, `SameSite=Strict` cookie scoped to `/api/auth`, ro
 require an `X-Requested-With` header. Passwords use Argon2id. Device keys are stored as a SHA-256 of a high-entropy secret and shown
 once. Every endpoint declares authentication, a role, a strict input serializer (unknown fields, wrong types and untrimmed
 identifiers are rejected), an output serializer and a throttle scope. Bodies are capped at 16 KB. Error responses never leak internals
-and carry an `X-Request-ID`. Login is throttled to 5 per minute per address and email. Security headers are set on every response.
+and carry an `X-Request-ID`. Rate limits are token buckets (a burst, then a steady rate, with an honest `Retry-After`); login allows 5 attempts per minute per address and email. Security headers are set on every response.
 Details: `docs/07-security.md`.
 
 ## Repository layout

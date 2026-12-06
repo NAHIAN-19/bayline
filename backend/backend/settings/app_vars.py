@@ -14,20 +14,23 @@ SCORING_WAIT_COEFF = 0.5
 SCORING_STARVATION_RATE = 5.0
 SCORING_HYSTERESIS = 1.25
 
-# Throttle scopes (docs/06)
-THROTTLE_RATES = {
-    "login": "5/min",
-    "refresh": "30/min",
-    "auth": "60/min",
-    "read": "300/min",
-    "command": "30/min",
-    "telemetry": "600/min",
-    "ack": "120/min",
-    "junction_create": "10/min",
-    "admin_read": "120/min",
-    "admin_write": "30/min",
-    "anon": "30/min",
+# Rate limits are token buckets (app/shared/ratelimit.py): scope -> (sustained requests per minute, burst size).
+# A client may burst up to `burst` calls at once, then is held to the sustained rate. Buckets live in process memory, so with
+# WEB_CONCURRENCY workers each worker enforces 1/N of these numbers (the total stays about the same).
+THROTTLE_BUCKETS = {
+    "login": (5, 5),
+    "refresh": (30, 10),
+    "auth": (60, 20),
+    "read": (300, 60),
+    "command": (30, 10),
+    "telemetry": (600, 100),
+    "ack": (120, 30),
+    "junction_create": (10, 5),
+    "admin_read": (120, 30),
+    "admin_write": (30, 10),
+    "anon": (30, 10),
 }
+WEB_CONCURRENCY = env.int("WEB_CONCURRENCY", default=1)  # uvicorn worker processes (also read by uvicorn itself)
 
 # Request body cap (docs/07): 16 KB.
 DATA_UPLOAD_MAX_MEMORY_SIZE = 16 * 1024

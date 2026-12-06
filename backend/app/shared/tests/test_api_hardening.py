@@ -141,10 +141,13 @@ def test_cors_allows_only_listed_origins_with_credentials(client, settings):
 # ---------------------------------------------------------------- throttling
 @pytest.fixture
 def tight_rates(monkeypatch):
+    from django.conf import settings
+
+    # burst 3: three calls go through at once, the fourth is refused (the refill is far too slow to matter in a test)
     monkeypatch.setattr(
         ScopedThrottle,
-        "THROTTLE_RATES",
-        {**ScopedThrottle.THROTTLE_RATES, "command": "3/min", "telemetry": "3/min", "read": "3/min"},
+        "BUCKETS",
+        {**settings.THROTTLE_BUCKETS, "command": (3, 3), "telemetry": (3, 3), "read": (3, 3)},
     )
 
 

@@ -5,7 +5,6 @@ from datetime import timedelta
 import environ
 
 from .api_docs import DESCRIPTION
-from .app_vars import THROTTLE_RATES
 
 env = environ.Env()
 
@@ -18,7 +17,6 @@ REST_FRAMEWORK = {
         "app.accounts.authentication.DeviceKeyAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": [],  # every API declares its own through BaseApi (hard rule 8)
-    "DEFAULT_THROTTLE_RATES": THROTTLE_RATES,
     "EXCEPTION_HANDLER": "app.shared.exception_handler.api_exception_handler",
     "UNAUTHENTICATED_USER": None,
 }
@@ -38,6 +36,14 @@ SIMPLE_JWT = {
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
     "USER_ID_CLAIM": "user_id",
+}
+
+# Token-bucket state lives here (per process). Big enough that a flood of distinct clients cannot evict a limited one.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "OPTIONS": {"MAX_ENTRIES": 50_000, "CULL_FREQUENCY": 4},
+    }
 }
 
 # In-memory channel layer: no Redis in v1 (ADR-004/006). Small capacity: a slow client loses messages and resyncs.
