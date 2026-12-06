@@ -41,5 +41,7 @@ def test_compression_does_not_strip_the_security_headers(client, bearer, many_ju
 
 
 def test_error_responses_compress_the_same_way(client, bearer):
-    r = client.get("/api/junctions/00000000-0000-0000-0000-000000000000", HTTP_ACCEPT_ENCODING="gzip", **bearer("VIEWER"))
+    r = client.get(
+        "/api/junctions/00000000-0000-0000-0000-000000000000", HTTP_ACCEPT_ENCODING="gzip", **bearer("VIEWER")
+    )
     assert r.status_code == 404
