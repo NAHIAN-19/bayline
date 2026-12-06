@@ -313,8 +313,12 @@ class _Step:
             return self.now if s.emergency_group != s.active_group else None  # ignores min_green
         if s.mode is Mode.MANUAL:
             return started + timedelta(seconds=cfg.min_green_seconds) if s.manual_group != s.active_group else None
-        if not any(group_count(cfg, self.q, g.name) > 0 for g in cfg.groups if g.name != s.active_group):
-            return None  # idle: telemetry (not a poll) wakes us when something arrives
+        if not self._anyone_waiting_elsewhere():
+            # Idle: telemetry (not a poll) wakes us when something arrives. The only timer left is the sensor-failure
+            # fallback: if detectors went silent, other groups must not wait forever behind one green.
+            if cfg.recall_seconds <= 0:
+                return None
+            return started + timedelta(seconds=cfg.recall_seconds)
         min_at = started + timedelta(seconds=cfg.min_green_seconds)
         if self.now < min_at:
             return min_at
@@ -322,15 +326,23 @@ class _Step:
             return self.now
         return self.now + timedelta(seconds=RECHECK_SECONDS)
 
+    def _anyone_waiting_elsewhere(self) -> bool:
+        return any(group_count(self.cfg, self.q, g.name) > 0 for g in self.cfg.groups if g.name != self.s.active_group)
+
     def _choose_automatic(self) -> str | None:
         s = self.s
-        return self.strategy.choose(
-            self.cfg,
-            self.q,
-            active_group=s.active_group,
-            green_elapsed=(self.now - s.phase_started_at).total_seconds(),
-            now=self.now,
+        elapsed = (self.now - s.phase_started_at).total_seconds()
+        choice = self.strategy.choose(
+            self.cfg, self.q, active_group=s.active_group, green_elapsed=elapsed, now=self.now
         )
+        if choice is None and self.cfg.recall_seconds > 0 and elapsed >= self.cfg.recall_seconds:
+            if not self._anyone_waiting_elsewhere():
+                return self._next_group_after(s.active_group)  # fixed-time fallback, still through the full clearance
+        return choice
+
+    def _next_group_after(self, active: str | None) -> str:
+        names = [g.name for g in self.cfg.groups]
+        return names[(names.index(active) + 1) % len(names)] if active in names else names[0]
 
     def progress(self) -> None:
         due = self.phase_due()

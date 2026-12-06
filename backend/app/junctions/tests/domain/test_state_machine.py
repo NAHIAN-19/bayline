@@ -119,10 +119,63 @@ def test_a_tick_after_an_hour_of_downtime_still_takes_only_one_clearance_step(pl
     assert plant.state.pending_command is not None
 
 
-def test_idle_green_schedules_no_wakeup_so_an_idle_junction_costs_nothing(plant):
-    plant.bring_up()
+def test_idle_green_only_wakes_for_the_sensor_fallback_rotation(plant):
+    plant.bring_up()  # confirmed 2.3, recall_seconds 120
     plant.tick(7.3)
-    assert plant.state.next_wakeup_at is None
+    assert plant.state.next_wakeup_at == at(122.3)  # no polling in between: an idle junction costs nothing
+
+
+# ------------------------------------------------------------------- sensor failure fallback (recall)
+def test_silent_sensors_cannot_strand_a_direction_forever_the_junction_rotates_anyway(plant):
+    """A dead detector on EW means no ARRIVED events. Without a fallback NS would stay GREEN indefinitely."""
+    plant.bring_up()
+    plant.tick(122.3)
+    assert (plant.state.phase, plant.state.active_group, plant.state.target_group) == (Phase.YELLOW, "NS", "EW")
+    assert "PHASE_CHANGED" in plant.audit
+
+
+def test_fallback_rotation_walks_every_group_in_config_order_through_full_clearances(cfg3):
+    p = Plant(cfg3)
+    p.run(700)
+    greens = [g for (ph, g) in p.desired_phases() if ph is Phase.GREEN]
+    assert greens[:4] == ["A", "B", "C", "A"]
+    for prev, cur in zip(p.history, p.history[1:]):
+        if cur.phase is Phase.GREEN and prev.phase is not Phase.GREEN:
+            assert prev.phase is Phase.ALL_RED
+
+
+def test_fallback_rotation_can_be_disabled(cfg):
+    from dataclasses import replace
+
+    p = Plant(replace(cfg, recall_seconds=0)).bring_up()
+    p.tick(7.3)
+    assert p.state.next_wakeup_at is None
+    p.tick(100000)
+    assert p.state.phase is Phase.GREEN
+
+
+def test_fallback_rotation_still_applies_when_only_the_active_group_has_vehicles(plant):
+    """A busy lane must not hide a dead detector elsewhere: other groups still get their turn every recall_seconds."""
+    plant.bring_up()
+    plant.queue(("N", TRUCK, 3, 100))
+    plant.telemetry(110)
+    assert plant.state.phase is Phase.GREEN and plant.state.next_wakeup_at == at(122.3)
+    plant.tick(122.3)
+    assert (plant.state.phase, plant.state.target_group) == (Phase.YELLOW, "EW")
+
+
+def test_scoring_not_the_fallback_decides_when_another_group_has_vehicles(plant):
+    plant.bring_up()
+    plant.queue(("E", TRUCK, 1, 3))
+    plant.telemetry(8)
+    assert plant.state.phase is Phase.YELLOW and plant.state.target_group == "EW"  # at 8 s, long before recall
+
+
+def test_manual_and_emergency_holds_are_never_rotated_away_by_the_fallback(plant):
+    plant.bring_up()
+    plant.manual(3, "N", ttl=600)
+    plant.tick(200)
+    assert plant.state.phase is Phase.GREEN and plant.state.mode is Mode.MANUAL
 
 
 def test_generic_topology_serves_a_three_group_junction_safely(cfg3):

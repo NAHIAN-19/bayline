@@ -134,6 +134,8 @@ class JunctionConfig:
     emergency_timeout_seconds: int = 120
     max_degraded_retries: int = 2
     degraded_cooldown_seconds: int = 10
+    # Sensor-failure fallback: a GREEN held this long with nothing waiting elsewhere rotates to the next group. 0 = off.
+    recall_seconds: int = 120
     # Global scoring constants (docs/04): passed in from app_vars, not per-junction columns.
     weights: Mapping[VehicleType, int] = field(
         default_factory=lambda: {
