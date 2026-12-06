@@ -156,10 +156,10 @@ class JunctionsApi(BaseApi):
 
 
 class JunctionDetailApi(BaseApi):
-    """GET (VIEWER) / PATCH (ADMIN) share one path, so role and throttle depend on the method."""
+    """GET (VIEWER) / PATCH and DELETE (ADMIN) share one path, so role and throttle depend on the method."""
 
     def initial(self, request, *args, **kwargs):
-        if request.method == "PATCH":
+        if request.method in ("PATCH", "DELETE"):
             self.required_role, self.throttle_scope = "ADMIN", "junction_create"
         else:
             self.required_role, self.throttle_scope = "VIEWER", "read"
@@ -209,6 +209,23 @@ class JunctionDetailApi(BaseApi):
             correlation_id=correlation_of(request),
         )
         return self.respond(snapshot, message="Junction updated.")
+
+    @extend_schema(
+        tags=["Junctions"],
+        operation_id="junctions_retire",
+        summary="Retire (delete) a junction",
+        description="ADMIN only. The junction must be `OUT_OF_SERVICE` first (`409 JUNCTION_NOT_OUT_OF_SERVICE` otherwise), so "
+        "one that is still running cannot vanish. Its audit history is immutable, so it is retired, not erased: status "
+        "`RETIRED`, no commands, telemetry or edits any more (404), hidden from the list unless `?status=RETIRED`, its "
+        "snapshot and history stay readable, and its code stays reserved. It cannot be undone through the API.",
+        request=None,
+        responses={200: ok(SnapshotOut, "JunctionRetiredEnvelope"), **errors(401, 403, 404, 409, 429, 503)},
+    )
+    def delete(self, request, junction_id):
+        snapshot = services.junction_retire(
+            actor=principal_of(request), junction_id=junction_id, correlation_id=correlation_of(request)
+        )
+        return self.respond(snapshot, message="Junction retired.")
 
 
 class JunctionQueueHoldApi(BaseApi):
@@ -269,7 +286,7 @@ class JunctionStatusApi(BaseApi):
     throttle_scope = "command"
 
     class StatusInput(StrictInputSerializer):
-        status = serializers.ChoiceField(choices=STATUSES)
+        status = serializers.ChoiceField(choices=[JunctionStatus.ACTIVE.value, JunctionStatus.OUT_OF_SERVICE.value])
         reason = serializers.CharField(
             required=False,
             max_length=200,

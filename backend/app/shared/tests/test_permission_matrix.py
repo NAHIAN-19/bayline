@@ -70,6 +70,7 @@ POLICY: dict[tuple[str, str], Rule] = {
     # --- administration (ADMIN only)
     ("POST", "api/junctions"): users("ADMIN"),
     ("PATCH", "api/junctions/<uuid:junction_id>"): users("ADMIN"),
+    ("DELETE", "api/junctions/<uuid:junction_id>"): users("ADMIN"),
     ("GET", "api/users"): users("ADMIN"),
     ("POST", "api/users"): users("ADMIN"),
     ("PATCH", "api/users/<int:user_id>"): users("ADMIN"),

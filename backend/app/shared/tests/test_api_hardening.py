@@ -63,7 +63,7 @@ def test_a_non_json_content_type_is_415(client, bearer, junction):
 
 
 def test_wrong_methods_get_the_envelope_and_an_allow_header(client, bearer, junction):
-    r = client.delete(f"/api/junctions/{junction.pk}", **bearer("ADMIN"))
+    r = client.put(f"/api/junctions/{junction.pk}", {}, format="json", **bearer("ADMIN"))
     assert r.status_code == 405 and r.json()["error"]["code"] == "METHOD_NOT_ALLOWED" and "GET" in r.headers["Allow"]
 
 

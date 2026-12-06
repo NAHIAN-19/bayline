@@ -17,7 +17,7 @@ from .domain.presence import expiry_cutoff
 from .domain.scoring import build_queues
 from .domain.types import Mode, QueueRow, VehicleType
 from .mapping import config_from_junction
-from .models import Junction, JunctionState
+from .models import Junction, JunctionState, JunctionStatus
 
 
 def presence_cutoff(junction: Junction, s: JunctionState, now: datetime) -> datetime | None:
@@ -150,6 +150,8 @@ def junction_list(
         qs = qs.filter(controller_status=controller_status)
     if status:
         qs = qs.filter(junction__status=status)
+    else:
+        qs = qs.exclude(junction__status=JunctionStatus.RETIRED)  # retired ones only when asked for
     rows = qs.order_by(*order_by(sort, JUNCTION_SORTS, "code", tiebreak="junction_id"))[:limit]
     return [
         {

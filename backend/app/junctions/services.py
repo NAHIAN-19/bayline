@@ -101,7 +101,7 @@ def lock_junction(junction_id, *, skip_locked: bool = False) -> Locked | None:
         "junction"
     )
     try:
-        row = qs.get(pk=junction_id)
+        row = qs.exclude(junction__status=JunctionStatus.RETIRED).get(pk=junction_id)
     except (JunctionState.DoesNotExist, ValueError):
         return None
     return Locked(row.junction, row, config_from_junction(row.junction), state_from_model(row))
@@ -475,6 +475,45 @@ def junction_status_set(
         return selectors.junction_snapshot_get(lk.junction.pk, now)
 
 
+@busy_on_lock_timeout
+def junction_retire(*, actor: Principal, junction_id, correlation_id: str | None, now: datetime | None = None) -> dict:
+    """ADMIN "deletes" a junction. Its audit history is immutable (ADR-012), so it is retired: nothing can operate it any more,
+    the ticker and boot recovery skip it, lists hide it, history stays readable and its code stays reserved. It must be
+    OUT_OF_SERVICE first, so a junction that is still running can never disappear from under the people using it."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        lk = lock_junction(junction_id)
+        if lk is None:
+            raise NotFound("Junction not found.")
+        if lk.junction.status != JunctionStatus.OUT_OF_SERVICE:
+            raise Conflict(
+                "Take the junction out of service first (PUT /api/junctions/{id}/status), then retire it.",
+                code="JUNCTION_NOT_OUT_OF_SERVICE",
+            )
+        Junction.objects.filter(pk=lk.junction.pk).update(
+            status=JunctionStatus.RETIRED, status_changed_at=now, updated_at=now
+        )
+        admin_action_record(
+            actor=actor,
+            action=AdminAction.JUNCTION_RETIRED,
+            target_type=AdminTarget.JUNCTION,
+            target_id=lk.junction.pk,
+            target_label=lk.junction.code,
+            detail={"reason_was": lk.junction.status_reason},
+            correlation_id=correlation_id,
+        )
+        apply_result(
+            lk,
+            StepResult(lk.state, (), None),
+            now=now,
+            actor=actor,
+            correlation_id=correlation_id,
+            audit=[AuditSpec(AuditEvent.JUNCTION_RETIRED, None, {})],
+            force_bump=True,
+        )
+        return selectors.junction_snapshot_get(lk.junction.pk, now)
+
+
 def junction_snapshot(*, junction_id, now: datetime | None = None) -> dict:
     """Read the snapshot; if a deadline is overdue (the ticker stalled), advance it first so a stall self-corrects (ADR-004)."""
     now = now or timezone.now()
@@ -655,6 +694,7 @@ def tick_due_junctions(*, now: datetime | None = None, limit: int = 50) -> int:
     now = now or timezone.now()
     due = list(
         JunctionState.objects.filter(next_wakeup_at__lte=now)
+        .exclude(junction__status=JunctionStatus.RETIRED)
         .order_by("next_wakeup_at")
         .values_list("pk", flat=True)[:limit]
     )
@@ -680,7 +720,7 @@ def junction_recover_all(*, now: datetime | None = None) -> int:
     """Boot recovery (docs/04): assume nothing about the controller. Idempotent; one junction per transaction."""
     now = now or timezone.now()
     count = 0
-    for jid in list(Junction.objects.values_list("pk", flat=True)):
+    for jid in list(Junction.objects.exclude(status=JunctionStatus.RETIRED).values_list("pk", flat=True)):
         with transaction.atomic():
             lk = lock_junction(jid)
             if lk is None:

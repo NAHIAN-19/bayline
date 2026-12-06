@@ -21,6 +21,7 @@ class ControllerMode(models.TextChoices):
 class JunctionStatus(models.TextChoices):
     ACTIVE = "ACTIVE"
     OUT_OF_SERVICE = "OUT_OF_SERVICE"  # a person took it out (accident, roadworks): all red, handled by hand
+    RETIRED = "RETIRED"  # deleted by an admin: nothing operates it any more, its history stays readable, its code stays reserved
 
 
 class Junction(BaseModel):
@@ -58,7 +59,7 @@ class Junction(BaseModel):
             models.CheckConstraint(condition=Q(status__in=JunctionStatus.values), name="junction_status_valid"),
             models.CheckConstraint(
                 condition=(Q(status="ACTIVE") & Q(status_reason__isnull=True))
-                | (Q(status="OUT_OF_SERVICE") & Q(status_reason__isnull=False)),
+                | (Q(status__in=["OUT_OF_SERVICE", "RETIRED"]) & Q(status_reason__isnull=False)),
                 name="junction_status_reason_matches",
             ),
             models.CheckConstraint(
