@@ -262,8 +262,10 @@ paths:
       operationId: auth_ws_ticket_create
       description: Browsers cannot set headers on a WebSocket, so the console fetches
         a signed 30-second ticket here and connects to `/ws/junctions/{id}/?ticket=...`.
-        The ticket carries the user and role; it is not a login token.
-      summary: One-time ticket to open the live WebSocket
+        The ticket is a signed token valid for 30 seconds (it may be reused inside
+        that window) that carries the user and role; it is not a login token and grants
+        read-only access to the live stream.
+      summary: Short-lived ticket to open the live WebSocket
       tags:
       - Auth
       security:

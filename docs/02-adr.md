@@ -104,18 +104,23 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
 - Decision: token auth only; admin app not installed (smaller attack surface). Seeding via management command `seed_demo`.
 
 ## ADR-016: Frontend = Vite + React + React Router (supersedes the Next.js parts of ADR-007, ADR-013, docs/09, docs/10)
-- Status: stack change ACCEPTED by the author (2026-12-06: "use vite, react router"). Refresh-token storage is PROPOSED, awaiting approval.
+- Status: ACCEPTED. Stack change by the author (2026-12-06: "use vite, react router"). Refresh-token storage decided under the author's
+  delegation ("choose the best course of action in a real-life scenario"): option (a) below.
 - Context: the console is a client-rendered app behind login; SSR adds nothing (docs/09 already says so). Vite gives fast dev/HMR and a
   small static build. The Next.js route handlers (`/session/*`) were what set the HttpOnly first-party refresh cookie (ADR-007), so that
-  piece needs a new home.
+  piece needed a new home.
 - Decision (stack): Vite + React + TypeScript (strict) + React Router + Tailwind + `@tanstack/react-query` + `zod` + `react-hook-form`
-  + `sonner` + Radix primitives; tests with `vitest` + Testing Library. Env names become `VITE_API_URL`, `VITE_WS_URL`. Hosting stays Vercel (static).
-- Proposed (refresh token): Vercel serverless functions in `frontend/api/session/{login,refresh,logout}.ts` play the old BFF role, set the
-  HttpOnly + Secure + SameSite=Lax cookie on the Vercel origin, and call the Django auth endpoints server-side. Access token stays in memory.
-  Alternatives: (a) Vercel rewrites proxy `/api/*` to Render and Django sets the cookie itself (adds cookie endpoints to the backend,
-  contradicts "refresh in request body"); (b) refresh token in memory only (no cookie; a page reload logs the operator out).
-- Consequences: the web client is ~all static; docs/09 structure, docs/10 Vercel section and the CLAUDE.md commands/layout lines must be
-  updated once the refresh-token choice is approved. Until then docs/09 and docs/10 still describe Next.js.
+  + `sonner` + Radix primitives; tests with `vitest` + Testing Library. Env names `VITE_API_URL`, `VITE_WS_URL`. Hosting stays Vercel (static).
+- Decision (refresh token): **Django sets the cookie itself** (`bayline_refresh`: HttpOnly, Secure in prod, `SameSite=Strict`, `Path=/api/auth`) and
+  the Vercel deployment rewrites `/api/*` to Render so the browser sees one origin. Refresh and logout require an `X-Requested-With` header.
+  Scripts and Postman opt in to the refresh token in the response body with `X-Token-Delivery: body`. The access token is memory-only.
+  The WebSocket does not use the cookie: it takes a 30 s signed ticket from `POST /api/auth/ws-ticket` and connects straight to Render (a
+  rewrite cannot carry WebSockets), guarded by an Origin allow-list.
+- Rejected: (b) a Vercel serverless BFF that holds the cookie and calls Django server-side: a second deployable that handles every token, for no gain
+  once same-origin rewrites exist. (c) refresh token in memory only: every page reload would log an operator out of a control room screen.
+- Consequences: the web client is all static. The cookie is only usable same-origin, so local development goes through the Vite proxy and
+  production through the Vercel rewrite (edit the host in `frontend/vercel.json`). If the SPA and API ever sit on different sites, the cookie
+  design must be revisited.
 
 ## ADR-017: Sensor-failure fallbacks (recall rotation, ghost-vehicle expiry)
 - Status: ACCEPTED (2026-12-06, author delegated "choose the best course of action in a real-life scenario").

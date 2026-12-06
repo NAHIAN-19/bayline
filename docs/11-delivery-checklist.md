@@ -18,7 +18,7 @@ Only tick a form checkbox for something that works in the submitted build.
 | 10 | Real-time UI updates + simulation panel | `lib/stream.ts`, ControlPanel | stream tests |
 | 11 | Frontend error handling | ErrorBanner, api.ts | component tests |
 | 12 | Automated unit/integration tests | backend `pytest`, frontend `vitest` | CI-style run output in README |
-Form text fields: Full-Stack Tech Stack = "Django 5.2 + DRF + Channels (WebSockets), PostgreSQL, Next.js/React + Tailwind + TanStack Query, deployed on Render + Vercel".
+Form text fields: Full-Stack Tech Stack = "Django 5.2 + DRF + Channels (WebSockets), PostgreSQL, Vite + React + React Router + Tailwind + TanStack Query, deployed on Render + Vercel".
 Concurrency Strategy Used = "Database row locking (SELECT ... FOR UPDATE)". UI Update Mechanism = "WebSockets" (with polling fallback).
 
 ## README.md outline (mandatory sections, in this order, plus the essentials)

@@ -4,9 +4,11 @@ Principle: secure by default; never trust client input; fail closed; the databas
 
 ## Authentication and authorization (ADR-007)
 - Humans: SimpleJWT. Access 10 min, `role` claim, stateless verification (`JWTStatelessUserAuthentication`), pinned algorithm,
-  `iss`/`aud` set, separate `JWT_SIGNING_KEY` env (not the Django SECRET_KEY). Refresh 24 h, rotating + blacklist, sent in
-  the request body. In the browser the refresh token lives in an HttpOnly + Secure + SameSite=Lax cookie set by the
-  Next.js `/session/*` route handlers (first party); the access token only in memory.
+  `iss`/`aud` set, separate `JWT_SIGNING_KEY` env (not the Django SECRET_KEY). Refresh 24 h, rotating + blacklist. In the browser the
+  refresh token lives in an HttpOnly + Secure + `SameSite=Strict` cookie named `bayline_refresh`, set by Django itself and scoped to
+  `/api/auth` (ADR-016); the console reaches the API through a same-origin rewrite so the cookie is first party. Refresh and logout also
+  require an `X-Requested-With` header (a cross-site form cannot send it). Scripts opt in to the token in the body with
+  `X-Token-Delivery: body`. The access token is only ever held in memory.
 - Machines: `Authorization: Device bl_<prefix8>_<secret>`. Store `key_prefix` + SHA-256 of the secret (secret is high-entropy,
   so a fast hash is correct). Lookup by prefix, compare with `hmac.compare_digest`. Show the key once at creation.
 - Roles VIEWER < OPERATOR < ADMIN checked by `HasRole`; device scope by `HasDeviceScope`. Every endpoint states both.

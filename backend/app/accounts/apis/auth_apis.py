@@ -166,9 +166,9 @@ class WsTicketApi(BaseApi):
     @extend_schema(
         tags=[TAG],
         request=None,
-        summary="One-time ticket to open the live WebSocket",
+        summary="Short-lived ticket to open the live WebSocket",
         description="Browsers cannot set headers on a WebSocket, so the console fetches a signed 30-second ticket here and "
-        "connects to `/ws/junctions/{id}/?ticket=...`. The ticket carries the user and role; it is not a login token.",
+        "connects to `/ws/junctions/{id}/?ticket=...`. The ticket is a signed token valid for 30 seconds (it may be reused inside that window) that carries the user and role; it is not a login token and grants read-only access to the live stream.",
         responses={200: ok(OutputSerializer, "WsTicketEnvelope"), **errors(401, 403, 429)},
     )
     def post(self, request):

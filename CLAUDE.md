@@ -46,8 +46,8 @@ bayline/
   backend/               Django project root (manage.py, requirements/, pytest.ini)
     backend/             config package: asgi.py wsgi.py urls.py settings/ (split files, like clubverse)
     app/                 Django apps: shared, accounts, junctions, telemetry, audit
-  frontend/              Next.js operator console
-  api/                   Postman/Bruno collection
+  frontend/              Vite + React operator console
+  api/                   openapi.yaml (import into Postman or Bruno)
 ```
 
 ## Required commands (create them when scaffolding; keep this section accurate)

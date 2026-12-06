@@ -2,8 +2,8 @@
 
 ## Components
 ```
- Browser (Next.js on Vercel)                         Devices / simulation panel
-   |  REST (Bearer JWT)    |  WS (one-time ticket)         |  REST (device key or operator JWT)
+ Browser (Vite SPA on Vercel)                         Devices / simulation panel
+   |  REST (Bearer JWT)    |  WS (30 s signed ticket)         |  REST (device key or operator JWT)
    v                       v                               v
 +---------------------------------------------------------------------------------+
 | ONE ASGI process on Render (uvicorn, 1 worker)                                  |
