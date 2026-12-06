@@ -1,0 +1,115 @@
+# 02. Architecture Decision Records
+
+Format: Context -> Decision -> Consequences. Status of all entries: Accepted (2026-12-06).
+Changing a decision means a new ADR entry that supersedes the old one, plus telling the user.
+
+## ADR-001: Django 5.2 LTS + DRF on CPython 3.13 (not Rust)
+- Context: workload is tens of events/second per junction, and the hard limit is the per-junction DB lock (safety
+  requires serialization), not language speed. Deploy target is a 0.1 CPU / 512 MB free tier. Author knows Django/DRF.
+- Decision: Django + DRF, psycopg 3, uvicorn. The domain engine is pure Python so it could be ported later.
+- Consequences: GIL is not a bottleneck for I/O-bound work. CPU-heavy spots (JSON, password hashing, compression) are
+  C extensions or rare/throttled. Revisit only if profiling shows p95 above target at realistic load. Do not use free-threaded Python.
+
+## ADR-002: Functional core, imperative shell on top of HackSoft's styleguide
+- Decision: HackSoft layers (APIs / services / selectors) plus `junctions/domain/`: pure functions over frozen
+  dataclasses returning `(new_state, effects)`. Services are the only code that locks, reads, writes and commits.
+- Consequences: engine is testable with no DB/HTTP (assessment requirement) and property-testable with Hypothesis.
+  Slight extra mapping code (model <-> dataclass) is accepted.
+
+## ADR-003: Concurrency = per-junction row lock + DB constraints
+- Decision: every mutation does `transaction.atomic()` then `JunctionState.objects.select_for_update(no_key=True).get(pk=...)`.
+  `lock_timeout=2s`; timeout returns 503 `JUNCTION_BUSY` with `Retry-After: 1`. The ticker uses `skip_locked=True`.
+  `version` increments on every state change (used by clients to ignore stale snapshots).
+- Rejected: in-memory actor/queue (breaks with >1 process and loses state on crash); optimistic locking (retry storms
+  under the stress test, more code).
+- Consequences: events for one junction serialize (by design: safety); junctions run in parallel. Correct across processes.
+  Postgres is required even in dev (SQLite ignores row locks, so the claim would be untestable).
+
+## ADR-004: Timers = persisted deadlines + in-process ticker; no Celery/beat/Redis
+- Context: 5 s / 2 s timers; Render free has no background workers; cron-job.org minimum interval is ~1 minute.
+- Decision: `JunctionState.next_wakeup_at` (nullable, partial-indexed). A ticker thread, started and stopped by ASGI
+  lifespan, runs `tick_due_junctions(now)` about every 250 ms (adaptive sleep) and runs recovery on startup. Lazy tick
+  also runs on every snapshot GET so a stalled ticker self-corrects. cron-job.org is only a keep-alive ping (`/api/health`).
+- Consequences: deadlines survive crashes (they are rows). Phase durations are minimums with about 250 ms resolution
+  (documented). No broker, worker, or beat to operate. `RUN_TICKER=0` disables it (tests call tick functions directly).
+
+## ADR-005: Controller commands via transactional outbox + ack timeout
+- Decision: a `ControllerCommand` row (status PENDING, `ack_deadline`) is written in the same transaction as the state
+  change; the adapter dispatches after commit; boot recovery re-dispatches PENDING commands (the controller dedupes by
+  `command_id`). One PENDING command per junction is enforced by a partial unique index. Phase timers start at the ACK
+  (the confirmed actual change), so a clearance interval is real, not assumed.
+- Consequences: no lost or phantom commands across crashes; matches "desired != actual" requirement exactly.
+
+## ADR-006: Realtime = WebSockets (Channels, in-memory layer) with ticket auth and polling fallback
+- Decision: read-only WS `/ws/junctions/{id}/`. Auth by a signed 30 s ticket from `POST /api/auth/ws-ticket` (browsers
+  cannot set headers on WS). Server pushes `snapshot` (full, with `version`) and `audit` messages after commit. Clients
+  ignore snapshots with `version <=` the one they have, reconnect with backoff, and poll every 2 s while disconnected.
+  All writes stay on REST.
+- Consequences: no Redis needed on one process. If scaled to more processes, swap in channels-redis (a settings
+  change). Channel capacity is small and slow consumers get dropped messages, then resync via the next snapshot.
+
+## ADR-007: Auth = short-lived stateless JWT access + rotating refresh (body-based) + device API keys
+- Why auth at all: command and telemetry endpoints are safety-relevant; the backend rules demand authN/authZ on every endpoint.
+- Decision: SimpleJWT. Access 10 min, `role` claim, verified statelessly (no DB hit on hot paths). Refresh 24 h,
+  rotating with blacklist, passed in the request body (Postman-friendly). The Next.js app stores refresh in an
+  HttpOnly first-party cookie via its own `/session/*` route handlers (no third-party cookie problems on
+  Safari/Firefox), and keeps the access token in memory. Machines use hashed API keys with scopes `TELEMETRY` or `CONTROLLER`.
+  Roles: VIEWER < OPERATOR < ADMIN. Passwords: Argon2id, tuned for the free tier.
+- Rejected: opaque tokens (a DB hit per request for no benefit; only one backend); localStorage refresh token (XSS-exposed).
+- Consequences: a deactivated user keeps working until the access token expires (10 min). Accepted and documented.
+
+## ADR-008: Idempotency and ordering
+- Decision: telemetry `event_id` is globally unique (unique partial index on `audit.dedupe_key`); a duplicate returns
+  `200` with the original outcome. `sequence_no` is per `(junction, vehicle_id)`; an event applies only if `sequence_no >
+  last_seq`; otherwise it is recorded as ignored (stale/redundant). Queue counts are derived from tracked vehicle
+  presence, so they can never be negative. Commands accept an optional `Idempotency-Key` (unique per user).
+  Acks are idempotent per `command_id`.
+- Consequences: assumptions about `sequence_no` scope and missing `junction_id`/`direction` fields in the PDF's event
+  list go into README section 4.
+
+## ADR-009: Serialization and compression
+- Decision: orjson renderer. Response compression negotiated PER REQUEST via `Accept-Encoding` (HTTP has no
+  "handshake" negotiation; each request is negotiated): preference zstd > br > gzip using a maintained middleware
+  library, low levels (br quality 4, zstd 3, gzip 5), minimum body 512 B, JSON types only. Skip if `Content-Encoding`
+  is already set (a proxy may already compress). WebSocket per-message deflate OFF (tiny messages; it costs memory per connection).
+- Verify after deploy with `curl -H "Accept-Encoding: br" -I`. If the platform proxy already compresses, disable the middleware.
+
+## ADR-010: IDs, pagination, URLs
+- Junction id = UUID (non-guessable in URLs). Audit and command ids = bigint (ordering/keyset). Keyset pagination
+  (`cursor` = last id) for history; never `OFFSET`, never `COUNT(*)` of the log. URLs are flat, id-based, at most two
+  levels, filters in the query string. Paths mandated by the PDF are used exactly.
+
+## ADR-011: Topology is data
+- Decision: `Junction.phase_groups` = ordered list of `{name, directions[]}`; any two different groups conflict; validated
+  at creation (>= 2 groups, unique directions, caps). Engine, API, and UI iterate config; nothing assumes four directions.
+
+## ADR-012: Audit log immutability
+- Decision: the app never updates or deletes audit rows (model blocks it), and a Postgres trigger rejects UPDATE/DELETE.
+  Retention/partitioning is documented as a next step, not built.
+
+## ADR-013: Deployment topology
+- Decision: Vercel (frontend) + Render free web service (backend) + Postgres (Render free, or Neon/Supabase if reviewers may
+  look after 30 days). cron-job.org pings `/api/health` every ~10 min. See `10-deployment.md`.
+
+## ADR-014: Testing strategy
+- Decision: pytest + pytest-django on real Postgres. Domain tests are pure (no DB marker). Hypothesis state-machine
+  test asserts "no conflicting greens; GREEN is only entered from ALL_RED". A threaded concurrency test (`TransactionTestCase`)
+  fires mixed events at one junction and asserts invariants. `assertNumQueries` on hot endpoints. Frontend: vitest +
+  Testing Library for the stream hook and the version guard.
+
+## ADR-015: No Django admin, no sessions, no CSRF surface
+- Decision: token auth only; admin app not installed (smaller attack surface). Seeding via management command `seed_demo`.
+
+## ADR-016: Frontend = Vite + React + React Router (supersedes the Next.js parts of ADR-007, ADR-013, docs/09, docs/10)
+- Status: stack change ACCEPTED by the author (2026-12-06: "use vite, react router"). Refresh-token storage is PROPOSED, awaiting approval.
+- Context: the console is a client-rendered app behind login; SSR adds nothing (docs/09 already says so). Vite gives fast dev/HMR and a
+  small static build. The Next.js route handlers (`/session/*`) were what set the HttpOnly first-party refresh cookie (ADR-007), so that
+  piece needs a new home.
+- Decision (stack): Vite + React + TypeScript (strict) + React Router + Tailwind + `@tanstack/react-query` + `zod` + `react-hook-form`
+  + `sonner` + Radix primitives; tests with `vitest` + Testing Library. Env names become `VITE_API_URL`, `VITE_WS_URL`. Hosting stays Vercel (static).
+- Proposed (refresh token): Vercel serverless functions in `frontend/api/session/{login,refresh,logout}.ts` play the old BFF role, set the
+  HttpOnly + Secure + SameSite=Lax cookie on the Vercel origin, and call the Django auth endpoints server-side. Access token stays in memory.
+  Alternatives: (a) Vercel rewrites proxy `/api/*` to Render and Django sets the cookie itself (adds cookie endpoints to the backend,
+  contradicts "refresh in request body"); (b) refresh token in memory only (no cookie; a page reload logs the operator out).
+- Consequences: the web client is ~all static; docs/09 structure, docs/10 Vercel section and the CLAUDE.md commands/layout lines must be
+  updated once the refresh-token choice is approved. Until then docs/09 and docs/10 still describe Next.js.

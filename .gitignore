@@ -1,0 +1,23 @@
+# secrets
+.env
+.env.*
+!.env.example
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+# node
+node_modules/
+dist/
+.vite/
+coverage/
+# misc
+.DS_Store
+*.log
+
+# employer assessment brief stays local
+docs/assessment/
