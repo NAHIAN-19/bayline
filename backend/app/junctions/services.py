@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from django.db import IntegrityError, OperationalError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from app.audit.models import AuditLog
@@ -332,6 +333,12 @@ def junction_update(
         if not diff:
             return selectors.junction_snapshot_get(lk.junction.pk, now)
         Junction.objects.filter(pk=lk.junction.pk).update(**changes, updated_at=now)
+        if "presence_max_seconds" in diff:
+            # A new limit must not retroactively turn a queue that has really been waiting into ghosts: restart everyone's window
+            # now (domain/presence.py treats a past queue_hold_until as a restart point). An active hold is left alone.
+            JunctionState.objects.filter(pk=lk.junction.pk).filter(
+                Q(queue_hold_until__isnull=True) | Q(queue_hold_until__lt=now)
+            ).update(queue_hold_until=now)
         apply_result(
             lk,
             StepResult(lk.state, (), None),

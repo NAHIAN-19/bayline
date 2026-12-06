@@ -12,6 +12,7 @@ from app.junctions.models import JunctionState
 from app.junctions.tests.factories import make_junction
 from app.junctions.tests.helpers import ack_pending, age, settle_green
 from app.shared.exceptions import NotFound
+from app.shared.permissions import Principal
 from app.telemetry import services
 from app.telemetry.models import VehicleTrack
 
@@ -139,3 +140,42 @@ def test_holding_an_unknown_junction_is_a_404():
 
 def test_settle_green_still_works_with_the_new_columns(junction):
     assert settle_green(junction).mode == "AUTOMATIC"
+
+
+ADMIN = Principal("user", 1, role="ADMIN")
+
+
+def tighten(junction, seconds, *, now):
+    return junction_services.junction_update(
+        actor=ADMIN,
+        junction_id=junction.pk,
+        payload={"timings": {"presence_max_seconds": seconds}},
+        correlation_id=None,
+        now=now,
+    )
+
+
+def test_tightening_the_limit_gives_everyone_a_fresh_window_instead_of_erasing_the_queue(client, bearer):
+    """A vehicle has really waited ten minutes under 'never expire'. Changing the number to 120 must not turn it into a ghost."""
+    j = make_junction("T", controller_mode="MANUAL", presence_max_seconds=0)
+    arrive(client, bearer("OPERATOR"), j)
+    changed_at = timezone.now() + timedelta(seconds=600)
+    tighten(j, 120, now=changed_at)
+    assert services.telemetry_expire_stale(now=changed_at + timedelta(seconds=60)) == 0
+    assert present(j) == 1
+    assert services.telemetry_expire_stale(now=changed_at + timedelta(seconds=121)) == 1, (
+        "the new limit does apply from then on"
+    )
+
+
+def test_changing_the_limit_does_not_cut_an_active_hold_short(client, bearer):
+    j = make_junction("H", controller_mode="MANUAL", presence_max_seconds=600)
+    arrive(client, bearer("OPERATOR"), j)
+    start = timezone.now()
+    junction_services.junction_queue_hold_set(
+        actor=ADMIN, junction_id=j.pk, ttl_seconds=3600, correlation_id=None, now=start
+    )
+    held_until = JunctionState.objects.get(pk=j.pk).queue_hold_until
+    tighten(j, 120, now=start + timedelta(seconds=10))
+    assert JunctionState.objects.get(pk=j.pk).queue_hold_until == held_until
+    assert services.telemetry_expire_stale(now=start + timedelta(seconds=1800)) == 0
