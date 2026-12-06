@@ -20,7 +20,7 @@ Do not micro-optimize before measuring; do respect the budgets below.
 - Memory ceiling (512 MB): no unbounded in-process collections; request body <= 16 KB; history pages <= 200 rows and use `.values()`
   with no model instances; no `list(queryset)` of unbounded sets; WS: <= 5 connections per user, messages <= 16 KB, channel layer
   `capacity` small (about 20) and `expiry` short, so a slow client loses messages and then resyncs from the next snapshot; catch `ChannelFull`.
-- uvicorn: `--workers ${WEB_CONCURRENCY:-2} --limit-concurrency 100 --timeout-keep-alive 30 --ws-max-size 16384 --ws-per-message-deflate false`
+- uvicorn (workers come from `WEB_CONCURRENCY`): `--limit-concurrency 100 --timeout-keep-alive 30 --ws-max-size 16384 --ws-per-message-deflate false`
   (verify each flag against the installed version).
 - The ticker holds one DB connection permanently and sleeps adaptively (about 250 ms when something is due soon, up to 2 s when no
   deadlines exist), so it costs almost nothing when idle.
