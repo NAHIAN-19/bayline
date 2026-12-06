@@ -3,6 +3,7 @@ from rest_framework import serializers
 
 from app.accounts import selectors, services
 from app.accounts.cookies import REFRESH_COOKIE, clear_refresh_cookie, set_refresh_cookie
+from app.accounts.models import Role
 from app.shared.apis import BaseApi, PublicApi
 from app.shared.docs import errors, ok
 from app.shared.exceptions import Unauthenticated
@@ -34,7 +35,7 @@ CSRF_HEADER = OpenApiParameter(
 class UserOutput(serializers.Serializer):
     id = serializers.IntegerField()
     email = serializers.EmailField()
-    role = serializers.ChoiceField(choices=["VIEWER", "OPERATOR", "ADMIN"])
+    role = serializers.ChoiceField(choices=Role.choices)
 
 
 class TokenOutput(serializers.Serializer):

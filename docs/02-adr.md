@@ -45,8 +45,8 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
   cannot set headers on WS). Server pushes `snapshot` (full, with `version`) and `audit` messages after commit. Clients
   ignore snapshots with `version <=` the one they have, reconnect with backoff, and poll every 2 s while disconnected.
   All writes stay on REST.
-- Consequences: no Redis needed on one process. If scaled to more processes, swap in channels-redis (a settings
-  change). Channel capacity is small and slow consumers get dropped messages, then resync via the next snapshot.
+- Consequences: no Redis needed. With more than one worker process the layer stays in memory and the workers tell each other about
+  changes through PostgreSQL (ADR-019), so channels-redis is still not needed. Channel capacity is small and slow consumers get dropped messages, then resync via the next snapshot.
 
 ## ADR-007: Auth = short-lived JWT access tied to a database session + rotating refresh + device API keys (amended 2026-12-06)
 - Why auth at all: command and telemetry endpoints are safety-relevant; the backend rules demand authN/authZ on every endpoint.
@@ -158,3 +158,26 @@ Changing a decision means a new ADR entry that supersedes the old one, plus tell
 - Consequences: the first words a restarted engine says to the controller are always "all red". Tested for a crash mid-YELLOW, after
   commit but before dispatch, while GREEN, and in FAIL_SAFE (`test_recovery.py`).
 
+
+## ADR-019: Several workers without Redis (PostgreSQL NOTIFY fan-out, advisory-lock ticker leader)
+- Status: ACCEPTED (2026-12-06). Amends ADR-004 and ADR-006 (which assumed one process) and the "`--workers 1` is required" rule in docs/10.
+- Context: one worker means one crash or one slow request stalls the whole service. Redis and Celery are out of scope (ADR-004), but
+  PostgreSQL is already the only shared state and can carry both jobs.
+- Decision:
+  1. Realtime: every worker keeps its in-memory channel layer for its own sockets. After a commit the worker also sends
+     `pg_notify('bayline_changes', {junction_id, version, audit_ids, origin})`. Each worker listens on one dedicated connection,
+     skips messages it sent itself, and for a watched junction loads the current snapshot (and any new audit rows) from the database and
+     pushes to its local sockets. The payload carries ids and a version only (8000 byte NOTIFY limit, no data leaks through the channel),
+     and a worker that has already pushed that version ignores the notification (coalescing). After the listener reconnects every watched
+     junction is resent once, because NOTIFY is not queued for a disconnected listener.
+  2. Ticker: exactly one worker runs it. Leadership is a session-level `pg_try_advisory_lock` on a dedicated, non-pooled connection.
+     The lock disappears when that connection dies (crash, SIGKILL, network loss), so a standby takes over within its poll interval and
+     re-runs boot recovery (ADR-018) before ticking. The leader re-checks that it still holds the lock every few seconds and steps down if not.
+  3. Everything else was already multi-process safe: per-junction row locks (ADR-003), `SKIP LOCKED` in the ticker, the outbox.
+- Verified on a real stack: two uvicorn supervisors with two workers each; a WebSocket on one process receives snapshot and audit frames
+  for a write made through another in 25 to 65 ms; killing the leader with SIGKILL moved leadership and re-ran recovery in about 1 s;
+  exactly one advisory lock is ever held.
+- Consequences: per-worker memory is about 75 to 100 MB (leader highest), so two workers fit in 512 MB. Token buckets, WebSocket
+  connection counts and the per-user cap are per worker (limits are divided by `WEB_CONCURRENCY`, so totals stay close). A long
+  PostgreSQL outage pauses fan-out until the listener reconnects; clients already poll every 2 s while disconnected, so the console
+  recovers on its own. `/api/health?check=ready` reports `role` and `leader_present`; a standby reports `degraded` while no process holds the lock (a standby polls every 2 s, so the gap after a crash is short).

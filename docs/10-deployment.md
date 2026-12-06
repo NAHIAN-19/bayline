@@ -9,9 +9,9 @@ background workers are not free; ephemeral filesystem. Re-check the Render docs 
 ## Backend on Render (Web Service, Free)
 - Runtime: Python, `PYTHON_VERSION` env set to **3.12.x** (what the test suite runs on; the first draft of this doc said 3.13). Root directory `backend`.
 - Build: `pip install -r requirements/prod.txt && python manage.py migrate --noinput`
-- Start: `python manage.py seed_demo && uvicorn backend.asgi:application --host 0.0.0.0 --port $PORT --workers 1 --limit-concurrency 100 --timeout-keep-alive 30 --ws-max-size 4096 --ws-per-message-deflate false`
-- **`--workers 1` is required, not a tuning choice.** The channel layer, WebSocket listener counts and per-user connection caps are process-local
-  (no Redis, ADR-004), so a second worker would silently receive no pushes for sockets held by the first. Scale a junction vertically, not by workers.
+- Start: `python manage.py seed_demo && uvicorn backend.asgi:application --host 0.0.0.0 --port $PORT --workers ${WEB_CONCURRENCY:-2} --limit-concurrency 100 --timeout-keep-alive 30 --ws-max-size 4096 --ws-per-message-deflate false`
+- Workers: `WEB_CONCURRENCY` (default 2). Any number is safe: realtime fan-out goes through PostgreSQL and one worker is elected ticker
+  leader (ADR-019). Each worker is about 75 to 100 MB, and each opens its own DB pool, so keep `workers x pool max` under the database's connection limit.
 - Health check path: `/api/health`. `/api/health?check=ready` also reports the ticker (`degraded` when it is stopped or stalled).
 - `seed_demo` is idempotent and runs on every start. In production it creates ONLY the users whose `DEMO_*_PASSWORD` variable is set, never
   generates a password, and never mints device keys, so no secret is ever written to the deploy log. Existing users are never modified.

@@ -2614,9 +2614,9 @@ components:
       - ADMIN
       type: string
       description: |-
-        * `VIEWER` - VIEWER
-        * `OPERATOR` - OPERATOR
-        * `ADMIN` - ADMIN
+        * `VIEWER` - Viewer
+        * `OPERATOR` - Operator
+        * `ADMIN` - Admin
     ScopeEnum:
       enum:
       - TELEMETRY
@@ -2956,6 +2956,17 @@ components:
     TickerOut:
       type: object
       properties:
+        role:
+          allOf:
+          - $ref: '#/components/schemas/TickerRoleEnum'
+          description: |-
+            With several workers exactly one process (the leader) runs the timers.
+
+            * `leader` - leader
+            * `standby` - standby
+        leader_present:
+          type: boolean
+          description: Some process currently holds the ticker lock.
         running:
           type: boolean
         recovered:
@@ -2977,9 +2988,19 @@ components:
       - consecutive_errors
       - last_error
       - last_tick_age_seconds
+      - leader_present
       - recovered
+      - role
       - running
       - ticks
+    TickerRoleEnum:
+      enum:
+      - leader
+      - standby
+      type: string
+      description: |-
+        * `leader` - leader
+        * `standby` - standby
     TimingsInputRequest:
       type: object
       description: Rejects unknown keys (blocks mass-assignment smuggling) and non-object

@@ -7,10 +7,10 @@ Do not micro-optimize before measuring; do respect the budgets below.
 - Safety needs serialization per junction: every mutation holds the junction's row lock (ADR-003). Different junctions run in parallel.
 - Lock hygiene: one lock per transaction (no deadlocks), keep the critical section short (no network calls or sleeps inside
   the lock; controller dispatch and WS broadcast happen in `on_commit`), `lock_timeout=2s`, `statement_timeout=5s`.
-- The ticker uses `FOR UPDATE SKIP LOCKED`, so it never blocks on a busy junction and several processes can run it safely.
+- The ticker uses `FOR UPDATE SKIP LOCKED`, so it never blocks on a busy junction and several processes can run it safely; even so only the elected leader runs it (ADR-019), which keeps the load predictable.
 
 ## GIL, threads, memory
-- The workload is I/O bound (DB round trips). The GIL is released during DB I/O, so threaded sync views are fine on one process.
+- The workload is I/O bound (DB round trips). The GIL is released during DB I/O, so threaded sync views are fine inside each worker process.
   CPU-bound pieces are tiny or in C extensions: orjson, brotli/zstd/zlib, argon2-cffi (login only, throttled), psycopg.
   Scoring is O(groups x directions). Do not use free-threaded Python; do not add multiprocessing.
 - Django's ASGI handler runs sync views in a bounded thread pool. Cap it with `ASGI_THREADS` (default 8 on the free tier).
@@ -20,7 +20,7 @@ Do not micro-optimize before measuring; do respect the budgets below.
 - Memory ceiling (512 MB): no unbounded in-process collections; request body <= 16 KB; history pages <= 200 rows and use `.values()`
   with no model instances; no `list(queryset)` of unbounded sets; WS: <= 5 connections per user, messages <= 16 KB, channel layer
   `capacity` small (about 20) and `expiry` short, so a slow client loses messages and then resyncs from the next snapshot; catch `ChannelFull`.
-- uvicorn: `--workers 1 --limit-concurrency 100 --timeout-keep-alive 30 --ws-max-size 16384 --ws-per-message-deflate false`
+- uvicorn: `--workers ${WEB_CONCURRENCY:-2} --limit-concurrency 100 --timeout-keep-alive 30 --ws-max-size 16384 --ws-per-message-deflate false`
   (verify each flag against the installed version).
 - The ticker holds one DB connection permanently and sleeps adaptively (about 250 ms when something is due soon, up to 2 s when no
   deadlines exist), so it costs almost nothing when idle.

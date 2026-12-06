@@ -31,6 +31,8 @@ THROTTLE_BUCKETS = {
     "anon": (30, 10),
 }
 WEB_CONCURRENCY = env.int("WEB_CONCURRENCY", default=1)  # uvicorn worker processes (also read by uvicorn itself)
+# With several workers each one must tell the others about a change (PostgreSQL NOTIFY, ADR-019). Off for a single worker.
+REALTIME_PEER_NOTIFY = env.bool("REALTIME_PEER_NOTIFY", default=WEB_CONCURRENCY > 1)
 
 # Request body cap (docs/07): 16 KB.
 DATA_UPLOAD_MAX_MEMORY_SIZE = 16 * 1024

@@ -3,19 +3,22 @@ from django.db import connection
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers
 
-from app.junctions.ticker import ticker
+from app.junctions import ticker as ticker_module
 from app.shared.apis import PublicApi
 from app.shared.docs import errors
 from app.shared.exceptions import ValidationFailed
-
 
 TICKER_STALE_SECONDS = 10.0
 TICKER_MAX_ERRORS = 3
 
 
-def ticker_degraded(status: dict) -> bool:
+def ticker_degraded(status: dict, *, leader_exists) -> bool:
+    """The leader is judged on its own ticking. A standby is fine as long as SOME process leads (`leader_exists` is a callable so
+    the catalog is only read when it matters)."""
     if not settings.RUN_TICKER:
         return False
+    if status.get("role", "leader") == "standby":
+        return not leader_exists()
     age = status["last_tick_age_seconds"]
     return (
         (not status["running"])
@@ -24,7 +27,15 @@ def ticker_degraded(status: dict) -> bool:
     )
 
 
+TICKER_ROLES = ["leader", "standby"]
+
+
 class TickerOut(serializers.Serializer):
+    role = serializers.ChoiceField(
+        choices=TICKER_ROLES,
+        help_text="With several workers exactly one process (the leader) runs the timers.",
+    )
+    leader_present = serializers.BooleanField(help_text="Some process currently holds the ticker lock.")
     running = serializers.BooleanField()
     recovered = serializers.BooleanField(help_text="Boot recovery finished.")
     ticks = serializers.IntegerField()
@@ -65,5 +76,7 @@ class HealthApi(PublicApi):
             return self.respond({"status": "ok"})
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
-        status = ticker.status()
-        return self.respond({"status": "degraded" if ticker_degraded(status) else "ok", "db": "ok", "ticker": status})
+        status = ticker_module.ticker.status()
+        degraded = ticker_degraded(status, leader_exists=ticker_module.leader_present)
+        status = {**status, "role": status.get("role", "leader"), "leader_present": ticker_module.leader_present()}
+        return self.respond({"status": "degraded" if degraded else "ok", "db": "ok", "ticker": status})

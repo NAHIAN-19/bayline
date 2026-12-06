@@ -59,3 +59,30 @@ def test_other_scopes_pass_through_untouched():
 
     asyncio.run(with_lifespan(inner, on_startup=lambda: None, on_shutdown=lambda: None)({"type": "http"}, None, None))
     assert calls == ["http"]
+
+
+def test_async_hooks_run_inside_the_event_loop_and_failures_are_swallowed():
+    """The peer listener is an asyncio task: it must start on the server's own loop and be cancelled cleanly at shutdown."""
+    events = []
+
+    async def start():
+        events.append(("start", asyncio.get_running_loop() is not None))
+
+    async def stop():
+        events.append("stop")
+
+    async def boom():
+        raise RuntimeError("x")
+
+    sent = run_lifespan(
+        with_lifespan(
+            None, on_startup=lambda: None, on_shutdown=lambda: None, on_startup_async=start, on_shutdown_async=stop
+        )
+    )
+    assert events == [("start", True), "stop"]
+    sent = run_lifespan(
+        with_lifespan(
+            None, on_startup=lambda: None, on_shutdown=lambda: None, on_startup_async=boom, on_shutdown_async=boom
+        )
+    )
+    assert sent == ["lifespan.startup.complete", "lifespan.shutdown.complete"]

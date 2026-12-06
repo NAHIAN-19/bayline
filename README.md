@@ -208,7 +208,7 @@ A cold start on a free hosting tier triggers this path; the demo junction then b
   2023), so none was added. See ADR-009 outcome.
 - Access tokens are checked against the database on every request (one query), so sign-out, deactivation and role changes apply at once.
 - Any signed-in user can read any junction (single-tenant internal tool). Roles are VIEWER, OPERATOR, ADMIN.
-- Single worker process by design: the channel layer and connection counts are in memory (no Redis). See `docs/10-deployment.md`.
+- Several workers are supported without Redis: PostgreSQL NOTIFY carries realtime pushes between workers and an advisory lock elects the one ticker (ADR-019). Rate-limit buckets and WebSocket caps stay per worker.
 - Free-tier hosting spins down after inactivity and wakes in about a minute; a keep-alive ping is documented.
 - Python 3.12 is what the suite runs on (the design docs said 3.13).
 

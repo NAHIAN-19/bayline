@@ -71,6 +71,10 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,
     "SCHEMA_PATH_PREFIX": r"/api",
     "COMPONENT_SPLIT_REQUEST": True,
+    "ENUM_NAME_OVERRIDES": {
+        "RoleEnum": "app.accounts.models.Role",
+        "TickerRoleEnum": "app.junctions.apis.health_apis.TICKER_ROLES",
+    },
     "TAGS": [
         {"name": "Auth", "description": "Sign in, refresh, sign out, WebSocket tickets."},
         {"name": "Junctions", "description": "List, create and read junctions; the live snapshot."},

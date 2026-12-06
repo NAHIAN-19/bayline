@@ -22,7 +22,7 @@ PAGE_PARAMS = [
 class UserItem(serializers.Serializer):
     id = serializers.IntegerField()
     email = serializers.EmailField()
-    role = serializers.ChoiceField(choices=Role.values)
+    role = serializers.ChoiceField(choices=Role.choices)
     is_active = serializers.BooleanField()
     created_at = serializers.DateTimeField()
     active_sessions = serializers.IntegerField(required=False, help_text="Signed-in devices right now (list only).")
@@ -49,7 +49,7 @@ class UsersApi(BaseApi):
         super().initial(request, *args, **kwargs)
 
     class Query(ListQuery):
-        role = serializers.ChoiceField(choices=Role.values, required=False)
+        role = serializers.ChoiceField(choices=Role.choices, required=False)
         is_active = serializers.BooleanField(required=False)
         sort = serializers.ChoiceField(choices=sort_choices("email", "created_at", "role"), required=False)
 
@@ -61,7 +61,7 @@ class UsersApi(BaseApi):
             write_only=True,
             help_text="At least 12 characters, not a common password.",
         )
-        role = serializers.ChoiceField(choices=Role.values, default=Role.VIEWER)
+        role = serializers.ChoiceField(choices=Role.choices, default=Role.VIEWER)
 
     @extend_schema(
         tags=[TAG],
@@ -110,7 +110,7 @@ class UserDetailApi(BaseApi):
     throttle_scope = "admin_write"
 
     class UpdateInput(StrictInputSerializer):
-        role = serializers.ChoiceField(choices=Role.values, required=False)
+        role = serializers.ChoiceField(choices=Role.choices, required=False)
         is_active = serializers.BooleanField(required=False)
         password = serializers.CharField(
             max_length=128, trim_whitespace=False, write_only=True, required=False, help_text="Reset to this password."

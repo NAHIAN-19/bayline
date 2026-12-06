@@ -6,7 +6,7 @@
    |  REST (Bearer JWT)    |  WS (30 s signed ticket)         |  REST (device key or operator JWT)
    v                       v                               v
 +---------------------------------------------------------------------------------+
-| ONE ASGI process on Render (uvicorn, 1 worker)                                  |
+| ASGI workers on Render (uvicorn, WEB_CONCURRENCY, default 2; one is ticker leader)|
 |                                                                                 |
 |  Transport layer      DRF APIs (thin)  |  Channels WS consumers (read-only)     |
 |        |                                        ^                               |
@@ -52,10 +52,10 @@ actual state, resumes timers, or degrades) -> persist -> commit -> broadcast.
 `on_tick` -> persist -> commit -> dispatch/broadcast. Same code path as an API mutation, so there is only one set of rules.
 
 ## Process model
-- One ASGI process: HTTP, WebSockets and the ticker thread (ADR-004, ADR-006). Sync views run in Django's bounded thread pool.
-- The database is the only shared state, so the design stays correct with several processes. Single process is a
-  deployment choice for the free tier, not a correctness assumption (in-memory channel layer and in-memory throttle
-  counters are the only single-process pieces; see `08-performance.md`).
+- One or more ASGI workers, each serving HTTP and WebSockets. Exactly one of them also runs the ticker thread: it is elected by a
+  PostgreSQL advisory lock and replaced within about a second if it dies (ADR-019). Sync views run in Django's bounded thread pool.
+- The database is the only shared state. Workers tell each other about committed changes with `pg_notify` (ADR-019), so a socket held
+  by one worker sees writes made through another. Token buckets and WebSocket caps are per worker (see `08-performance.md`).
 
 ## Extension points (SOLID: open for extension, closed for modification)
 - `ControllerPort` (Protocol): `SimulatedController` now; MQTT / real PLC adapter later, no engine change.

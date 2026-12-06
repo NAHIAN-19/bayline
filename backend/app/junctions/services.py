@@ -194,7 +194,7 @@ def apply_result(
     ]
     if rows:
         rows = AuditLog.objects.bulk_create(rows)
-    transaction.on_commit(lambda: _after_commit(jid, dispatch, rows))
+    transaction.on_commit(lambda: _after_commit(jid, dispatch, rows, new.version))
     return Applied(new, rows)
 
 
@@ -234,7 +234,7 @@ def audit_message(row: AuditLog) -> dict:
     }
 
 
-def _after_commit(junction_id, dispatch: list[DispatchedCommand], rows: list[AuditLog]) -> None:
+def _after_commit(junction_id, dispatch: list[DispatchedCommand], rows: list[AuditLog], version: int) -> None:
     """Only after the database commit: commands never leave for a state that was rolled back (ADR-005)."""
     controller = get_controller()
     for command in dispatch:
@@ -250,6 +250,7 @@ def _after_commit(junction_id, dispatch: list[DispatchedCommand], rows: list[Aud
             realtime.broadcast(junction_id, messages)
         except Exception:  # noqa: BLE001
             logger.warning("snapshot_broadcast_failed", extra={"junction_id": str(junction_id)}, exc_info=True)
+    realtime.notify_peers(junction_id, version, [r.pk for r in rows])  # other workers' sockets (no-op with one worker)
 
 
 # ------------------------------------------------------------------------------------------ junctions

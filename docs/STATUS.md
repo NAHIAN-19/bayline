@@ -49,6 +49,6 @@ Engine policy details the specs left open. All are in `state_machine.py` with te
 - Frontend: TypeScript is pinned to 6.0.x (typescript-eslint does not support 7). Vitest uses the threads pool because the forks pool crashed intermittently with jsdom on Node 24. Render coalescing per animation frame (docs/09 draft) was not needed.
 - Production WebSocket: Vercel does not proxy WebSockets, so `VITE_WS_URL` must point at the Render host.
 - Not deployed yet; no live URLs.
-- Single uvicorn worker by design (in-memory channel layer, ADR-004). A single junction handles roughly 45 events/s locally (docs/08); junctions do not block each other.
+- Several uvicorn workers supported (PostgreSQL NOTIFY fan-out, advisory-lock ticker leader, ADR-019). A single junction handles roughly 45 events/s locally (docs/08); junctions do not block each other.
 - A vehicle present for more than 30 minutes while AUTOMATIC is treated as a sensor ghost (ADR-017): per-junction `presence_max_seconds`, paused outside AUTOMATIC and by an operator hold.
 - Any signed-in user can read any junction (single-tenant internal tool); there is no per-junction ownership.
